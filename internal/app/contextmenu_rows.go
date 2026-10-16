@@ -53,6 +53,8 @@ const (
 	mfHeadRepo
 	mfCollapsed
 	mfNoRepoRoot
+	// session: no space can hold it
+	mfGlobal
 	// machine
 	mfFirst
 	mfLast
@@ -157,12 +159,14 @@ var (
 	}
 	menuSessionRows = slices.Concat([]menuRow{
 		{action: "rename_session", icon: glyphRename, label: "Rename"},
+		{action: "set_session_space", icon: glyphSwitch, label: "Move to space...", dim: rowCond{all: mfGlobal}},
 		{action: "set_session_accent", icon: glyphPalette, label: "Session color"},
 		{action: "set_note", icon: glyphRename, label: "Note..."},
 		{action: "prefix_detach", icon: glyphDetach, label: "Detach", dim: rowCond{none: mfAttached}},
 		{action: "prefix_session_switcher", icon: glyphSwitch, label: "Switch session..."},
 		{action: "prefix_workspace_switcher", icon: glyphSwitch, label: "Switch workspace...", dim: rowCond{none: mfAttached}},
 		{action: "session_new_worktree", icon: glyphNew, label: "New worktree...", dim: rowCond{all: mfNoWorktree}},
+		{action: "new_session", icon: glyphNew, label: "New session"},
 	}, menuFoldRows, []menuRow{
 		sep,
 		{action: "kill_session", icon: glyphClose, label: "Kill session", show: rowCond{none: mfAttached}, warn: true},

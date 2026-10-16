@@ -2241,7 +2241,10 @@ func (m *OS) sidebarPanelLinesForTree(tree sessiontree.Tree) ([]string, int) {
 				// nav row and the cursor passes over it. A click on it folds
 				// the space, so it records a click.
 				recordClick(sidebarRowSpace, s.ID, "", -1, 1)
-				lines = append(lines, compose(m.sidebarSpaceRow(s, cw, pal)))
+				// The heading of the space a dragged session row would be
+				// filed under is lit the way the pointer lights a row.
+				st := m.railRowState(m.sidebarSpaceDropLit(sidebarRowSpace, s.ID), false)
+				lines = append(lines, compose(m.sidebarSpaceRow(s, cw, pal, st)))
 				continue
 			}
 			if s.Kind == sessiontree.KindRepo {
@@ -2262,7 +2265,7 @@ func (m *OS) sidebarPanelLinesForTree(tree sessiontree.Tree) ([]string, int) {
 				continue
 			}
 			dragged := m.SidebarDrag.Dragging && s.ID == m.SidebarDrag.SessionID
-			st := m.railRowState(idx == hoverRow[sidebarSectionSessions], isCursor(sidebarRowSession, s.ID, ""))
+			st := m.railRowState(idx == hoverRow[sidebarSectionSessions] || m.sidebarSpaceDropLit(sidebarRowSession, s.ID), isCursor(sidebarRowSession, s.ID, ""))
 			if s.GroupHead {
 				numberedHead = m.Settings.SidebarShowNumbers && sessionIdx[s.ID] > 0 && sessionIdx[s.ID] <= 9
 				// The fold mark is a control of its own, as the "+" is on a

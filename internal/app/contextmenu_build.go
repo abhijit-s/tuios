@@ -339,7 +339,8 @@ func (m *OS) sessionMenu(sessionID string) (string, []ContextMenuItem) {
 			is(attached && m.sessionDeletableWorktree(m.SessionName) != nil, mfDeletable)|
 			is(m.sessionWorktreeInfo(sessionID) == nil, mfNoWorktree)|
 			is(repo != "", mfHeadRepo)|
-			is(repo != "" && m.SidebarRepoCollapsed(repo), mfCollapsed))
+			is(repo != "" && m.SidebarRepoCollapsed(repo), mfCollapsed)|
+			is(m.sessionIsGlobal(sessionID), mfGlobal))
 }
 
 // repoHeaderMenu is the menu for a repository's group header on the rail: the
@@ -358,7 +359,7 @@ func (m *OS) repoHeaderMenu(repo string) (string, []ContextMenuItem) {
 
 // spaceHeaderMenu is the menu for a space's heading on the rail. A left-click on
 // the heading folds it, so the menu holds what the heading offers that no click
-// on it suggests: renaming the space. What the menu is about rides in
+// on it suggests: renaming the space, and making a session in it. What the menu is about rides in
 // ContextMenu.Space; see TakeMenuSpace.
 func (m *OS) spaceHeaderMenu(space string) (string, []ContextMenuItem) {
 	title := printableTitle(space)
@@ -367,6 +368,7 @@ func (m *OS) spaceHeaderMenu(space string) (string, []ContextMenuItem) {
 	}
 	return title, []ContextMenuItem{
 		m.item(glyphRename, "Rename", "rename_space", false),
+		m.item(glyphNew, "New session here", "new_session_in_space", false),
 	}
 }
 

@@ -97,12 +97,14 @@ func legacySession(m *OS, f menuFact) []ContextMenuItem {
 	}
 	rows := []ContextMenuItem{
 		m.item(glyphRename, "Rename", "rename_session", false),
+		m.item(glyphSwitch, "Move to space...", "set_session_space", f.has(mfGlobal)),
 		m.item(glyphPalette, "Session color", "set_session_accent", false),
 		m.item(glyphRename, "Note...", "set_note", false),
 		m.item(glyphDetach, "Detach", "prefix_detach", !f.has(mfAttached)),
 		m.item(glyphSwitch, "Switch session...", "prefix_session_switcher", false),
 		m.item(glyphSwitch, "Switch workspace...", "prefix_workspace_switcher", !f.has(mfAttached)),
 		m.item(glyphNew, "New worktree...", "session_new_worktree", f.has(mfNoWorktree)),
+		m.item(glyphNew, "New session", "new_session", false),
 	}
 	if f.has(mfHeadRepo) {
 		rows = append(rows, legacyFold(m, f))
@@ -188,7 +190,7 @@ var menuFactFlags = map[string][]menuFact{
 	"dock":      {mfMinimized},
 	"dock_item": nil,
 	"workspace": {mfWsCurrent, mfWsEmpty},
-	"session":   {mfAttached, mfOthers, mfDeletable, mfNoWorktree, mfHeadRepo, mfCollapsed},
+	"session":   {mfAttached, mfOthers, mfDeletable, mfNoWorktree, mfHeadRepo, mfCollapsed, mfGlobal},
 	"repo":      {mfNoRepoRoot, mfCollapsed},
 	"machine":   {mfFirst, mfLast, mfRestart},
 	"file":      {mfUp, mfDir, mfNamed, mfOn, mfTarget, mfCanOpen, mfClipEmpty, mfNoFocus},
