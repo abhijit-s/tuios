@@ -361,6 +361,7 @@ var actionTable = [...]ActionSpec{
 	{Name: "next_agent", Desc: "Next agent pane, in the rail's order", GUI: true},
 	{Name: "prev_agent", Desc: "Previous agent pane, in the rail's order", GUI: true},
 	{Name: "switch_session_", Desc: "Switch to session %d", Count: 9, GUI: true},
+	{Name: "switch_space_", Desc: "Switch to space %d", Count: 9, GUI: true},
 
 	// Clipboard
 	{Name: "copy_selection", Desc: "Copy selection to clipboard"},
