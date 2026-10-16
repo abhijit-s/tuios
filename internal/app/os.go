@@ -505,6 +505,9 @@ type OS struct {
 	// m.Windows can change while the dialog is open, and an index would then
 	// name another pane. "" is no pane.
 	SessionCloseWindow string
+	// SessionCloseSpace turns the dialog into close_space's: it asks about every
+	// session filed under the space, which kill-space ends. "" is no space.
+	SessionCloseSpace string
 
 	// focusOnlyHidden is, per workspace, the panes the last focus-only press
 	// minimized, by id. See focus_only.go.

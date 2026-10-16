@@ -428,6 +428,8 @@ var actionTable = [...]ActionSpec{
 	{Name: "rename_space", Desc: "Rename the space of the attached session, or of the heading the menu was opened on"},
 	{Name: "set_session_space", Desc: "Move the attached session, or the one the menu was opened on, to a space"},
 	{Name: "new_session_in_space", Desc: "Make a session in the space of the heading the menu was opened on, or of the attached session (a plain new session when it is in no space)"},
+	{Name: "remove_space", Desc: "Take every session out of the space of the heading the menu was opened on, or of the attached session"},
+	{Name: "close_space", Desc: "Close every session in the space of the heading the menu was opened on, or of the attached session, after a confirmation"},
 	{Name: "kill_session", Desc: "Kill the session the menu was opened on"},
 	{Name: "kill_session_next", Desc: "Kill session, go to next"},
 	{Name: "kill_session_quit", Desc: "Kill session and quit"},

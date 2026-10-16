@@ -150,6 +150,9 @@ func (m *OS) sessionCloseQuestion() string {
 	if id := m.SessionCloseWindow; id != "" {
 		return "Close " + m.windowCloseLabel(m.windowIndexByID(id)) + "?"
 	}
+	if space := m.SessionCloseSpace; space != "" {
+		return "Close every session in space '" + printableTitle(space) + "'?"
+	}
 	if ws := m.SessionCloseWorkspace; ws != 0 {
 		return "Close every pane on " + m.workspaceLabel(ws) + "?"
 	}
@@ -256,6 +259,7 @@ func (m *OS) OpenSessionCloseForWindow(i int) {
 	}
 	m.SessionCloseTarget = ""
 	m.SessionCloseWorkspace = 0
+	m.SessionCloseSpace = ""
 	m.SessionCloseWindow = m.Windows[i].ID
 	m.closeList = listnav.State{Cursor: SessionCloseRowCancel}
 	m.ShowSessionClose = true
@@ -274,6 +278,7 @@ func (m *OS) OpenSessionCloseFor(sessionID string) tea.Cmd {
 		sessionID = ""
 	}
 	m.SessionCloseWindow = ""
+	m.SessionCloseSpace = ""
 	m.SessionCloseTarget = sessionID
 	m.closeList = listnav.State{Cursor: SessionCloseRowCancel}
 	m.SessionCloseWorktreeToll = nil
@@ -292,6 +297,7 @@ func (m *OS) CloseSessionClose() {
 	m.SessionCloseTarget = ""
 	m.SessionCloseWorkspace = 0
 	m.SessionCloseWindow = ""
+	m.SessionCloseSpace = ""
 	m.closeList = listnav.State{Cursor: SessionCloseRowCancel}
 	m.SessionCloseWorktreeToll = nil
 }
@@ -321,6 +327,7 @@ func (m *OS) SessionCloseActivate(idx int) tea.Cmd {
 	target := m.SessionCloseTarget
 	ws := m.SessionCloseWorkspace
 	win := m.SessionCloseWindow
+	space := m.SessionCloseSpace
 	// The dialog refuses the delete it knows would lose commits: a detached
 	// HEAD's own commits become unreachable when the worktree goes. It stays
 	// open, so the answer can change instead of the commits.
@@ -347,6 +354,9 @@ func (m *OS) SessionCloseActivate(idx int) tea.Cmd {
 		return m.deleteWorktreeCmd(name, name == m.sidebarCurrentSessionID())
 	default:
 		return nil
+	}
+	if space != "" {
+		return m.CloseSpace(space)
 	}
 	if win != "" {
 		// The pane is found again by its ID: it may have moved in

@@ -1095,7 +1095,7 @@ The template itself is a JSON file in the directory 'tuios layout dir' prints.`,
 	rootCmd.AddCommand(sshCmd, configCmd, newLookCommand(), keybindsCmd, newActionsCommand(), tapeCmd, layoutCmd, updateCmd)
 	rootCmd.AddCommand(attachCmd, newCmd, lsCmd, listClientsCmd, killSessionCmd, resurrectCmd)
 	rootCmd.AddCommand(newSwitchSessionCmd())
-	rootCmd.AddCommand(newRenameSpaceCmd(), newKillSpaceCmd(), newSwitchSpaceCmd())
+	rootCmd.AddCommand(newRenameSpaceCmd(), newRemoveSpaceCmd(), newKillSpaceCmd(), newSwitchSpaceCmd())
 	rootCmd.AddCommand(newDetachClientCmd())
 	rootCmd.AddCommand(newSSHAgentPathCmd())
 	rootCmd.AddCommand(newDisplayEnvCmd())
