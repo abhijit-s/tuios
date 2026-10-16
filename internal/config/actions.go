@@ -425,6 +425,7 @@ var actionTable = [...]ActionSpec{
 	{Name: "settings_sidebar", Desc: "Sidebar settings"},
 	{Name: "rename_session", Desc: "Rename the session the menu was opened on"},
 	{Name: "rename_workspace", Desc: "Rename the workspace the session is showing"},
+	{Name: "rename_space", Desc: "Rename the space of the attached session, or of the heading the menu was opened on"},
 	{Name: "kill_session", Desc: "Kill the session the menu was opened on"},
 	{Name: "kill_session_next", Desc: "Kill session, go to next"},
 	{Name: "kill_session_quit", Desc: "Kill session and quit"},
