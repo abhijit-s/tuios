@@ -14,7 +14,7 @@ import (
 )
 
 // The space surfaces a person sees: the rail's space headers and their fold,
-// the session switcher's grouping and its space/session query, and the dock's
+// the go-to picker's space tags and its space: filter, and the dock's
 // "space > session" label. Every claim is read off a real client's screen, and
 // every screen it reads is saved under artifactDir.
 
@@ -22,7 +22,7 @@ import (
 // at the width railLine reads.
 const spaceUIRail = "[appearance.sidebar]\nenabled = true\nwidth = 28\n"
 
-// spaceUINoRail keeps the rail shut, for the switcher and dock tests, whose
+// spaceUINoRail keeps the rail shut, for the go-to and dock tests, whose
 // rows would otherwise be matched in the rail too.
 const spaceUINoRail = "[appearance.sidebar]\nenabled = false\n"
 
@@ -250,60 +250,72 @@ func spaceFoldMark(s tuitest.Screen, name string) string {
 	return ""
 }
 
-// switcherRow is the screen row of the switcher's row for a session, found by
-// the pane count every session row carries and no header does, or -1.
-func switcherRow(s tuitest.Screen, name string) int {
+// gotoSpaceSessionRow is the screen row of the go-to picker's row for a
+// session, or -1. A session in a space carries its tag after the name, and one
+// in no space carries none, so a tag the picker drops or adds is a row that is
+// not found.
+func gotoSpaceSessionRow(s tuitest.Screen, name, space string) int {
+	label := name + " "
+	if space != "" {
+		label = name + " [space: " + space + "]"
+	}
+	want := gotoRowText("session", label)
 	_, rows := s.Size()
 	for r := 0; r < rows; r++ {
-		line := s.Line(r)
-		if strings.Contains(line, name+" ") && strings.Contains(line, " pane") {
+		if strings.Contains(s.Line(r), want) {
 			return r
 		}
 	}
 	return -1
 }
 
-// switcherHeader is the screen row of a space's heading in the switcher: its
-// name and count, on a row with no pane count, or -1.
-func switcherHeader(s tuitest.Screen, space string, count string) int {
-	_, rows := s.Size()
-	for r := 0; r < rows; r++ {
-		line := s.Line(r)
-		if strings.TrimSpace(line) == space+" "+count {
-			return r
-		}
-	}
-	return -1
-}
+// spaceUISpaces is the space the fixture files each session under.
+var spaceUISpaces = map[string]string{"e2e-loose": "", "e2e-b1": "beta", "e2e-a1": "alpha", "e2e-a2": "alpha"}
 
-// switcherSessions is the sessions the switcher lists, top to bottom.
-func switcherSessions(s tuitest.Screen) []string {
+// gotoSpaceSessions is the fixture's sessions the go-to picker lists, each with
+// the space tag the fixture gave it (none at all when spaced is false), top to
+// bottom.
+func gotoSpaceSessions(s tuitest.Screen, spaced bool) []string {
+	space := func(name string) string {
+		if !spaced {
+			return ""
+		}
+		return spaceUISpaces[name]
+	}
 	var out []string
 	for _, name := range []string{"e2e-loose", "e2e-b1", "e2e-a1", "e2e-a2"} {
-		if switcherRow(s, name) >= 0 {
+		if gotoSpaceSessionRow(s, name, space(name)) >= 0 {
 			out = append(out, name)
 		}
 	}
-	slices.SortFunc(out, func(a, b string) int { return switcherRow(s, a) - switcherRow(s, b) })
+	slices.SortFunc(out, func(a, b string) int {
+		return gotoSpaceSessionRow(s, a, space(a)) - gotoSpaceSessionRow(s, b, space(b))
+	})
 	return out
 }
 
-// TestSpaceSwitcherGroupsAndNarrows: the switcher lists each space under a
-// heading and the session in no space last; "space/" narrows to one space,
-// "space/name" to one session in it, and Enter on that switches to it; plain
-// typing still filters by name.
+// TestSpaceGotoTagsAndNarrows: the session key of the go-to picker (the
+// leader and S, which opens it on "# ") tags every session row with its space
+// and none in no space; "space:NAME" narrows to one space, a name after it
+// puts that session first, and Enter on it switches to it; plain typing still
+// filters by name.
 //
 // How it could pass wrongly, and what stops it:
-//   - headings drawn but the rows in the daemon's order: the rows are read in
-//     screen order and must be e2e-a1, e2e-a2, e2e-b1, e2e-loose, each space's
-//     under its heading.
-//   - "alpha/" matched as plain text (no session is called that, so the list
-//     would be empty, or every row would stay): exactly alpha's two must show.
-//   - the selection left on a heading, so Enter does nothing or creates a
-//     session called "alpha/e2e-a2": Enter must land the client on e2e-a2.
+//   - a tag on the wrong session, or one on the session in no space: each row
+//     is read with the exact tag its session must carry, so a wrong or extra
+//     tag is a row that is not found and the four are never listed.
+//   - "space:alpha" matched as plain text (no session is called that, so the
+//     list would be empty, or every row would stay): exactly alpha's two must
+//     show.
+//   - Enter making a session named after the query: the client must land on
+//     e2e-a2, read from the daemon.
+//
+// Not covered, because the go-to picker does not do it: headings with member
+// counts, and the sessions listed under their space in the rail's order. The
+// picker lists sessions in the daemon's order, tagged.
 //
 // NEGATIVE CONTROLS (e2e/tui/NEGATIVE_CONTROLS.md, "Space UI").
-func TestSpaceSwitcherGroupsAndNarrows(t *testing.T) {
+func TestSpaceGotoTagsAndNarrows(t *testing.T) {
 	base := t.TempDir()
 	dir := artifactDir(t)
 	writeConfig(t, base, spaceUINoRail)
@@ -313,38 +325,32 @@ func TestSpaceSwitcherGroupsAndNarrows(t *testing.T) {
 	windowManagementMode(t, term)
 	sendKeys(t, term, tuitest.Ctrl('b'), "S")
 	if err := term.WaitFor(func(s tuitest.Screen) bool {
-		return len(switcherSessions(s)) == 4 && switcherHeader(s, "alpha", "2") >= 0
+		return len(gotoSpaceSessions(s, true)) == 4
 	}, uiTimeout); err != nil {
-		t.Fatalf("ASSERTION: the switcher never listed the four sessions under their headings: %v\n%s", err, term.Snapshot())
+		t.Fatalf("ASSERTION: go-to never listed the four sessions, each tagged with its space: %v\n%s", err, term.Snapshot())
 	}
 	_ = term.WaitStable(2 * time.Second)
-	s := term.Screen()
-	saveArtifact(t, term, dir, "switcher-grouped")
+	saveArtifact(t, term, dir, "goto-tagged")
 
-	rows := []int{
-		switcherHeader(s, "alpha", "2"), switcherRow(s, "e2e-a1"), switcherRow(s, "e2e-a2"),
-		switcherHeader(s, "beta", "1"), switcherRow(s, "e2e-b1"),
-		switcherRow(s, "e2e-loose"),
-	}
-	if !strictlyIncreasing(rows) {
-		t.Fatalf("ASSERTION: alpha's heading, e2e-a1, e2e-a2, beta's heading, e2e-b1, e2e-loose are on rows %v, want that order\n%s", rows, term.Snapshot())
-	}
-
-	sendKeys(t, term, "alpha/")
+	sendKeys(t, term, "space:alpha")
 	if err := term.WaitFor(func(s tuitest.Screen) bool {
-		return slices.Equal(switcherSessions(s), []string{"e2e-a1", "e2e-a2"})
+		return slices.Equal(gotoSpaceSessions(s, true), []string{"e2e-a1", "e2e-a2"})
 	}, uiTimeout); err != nil {
-		t.Fatalf("ASSERTION: alpha/ did not narrow the switcher to alpha's two sessions: %v\n%s", err, term.Snapshot())
+		t.Fatalf("ASSERTION: space:alpha did not narrow go-to to alpha's two sessions: %v\n%s", err, term.Snapshot())
 	}
-	saveArtifact(t, term, dir, "switcher-alpha")
+	saveArtifact(t, term, dir, "goto-alpha")
 
-	sendKeys(t, term, "e2e-a2")
+	// The name part is fuzzy, so e2e-a1 can stay below e2e-a2; what holds is
+	// that the space term still narrows and that e2e-a2 is first, where the
+	// cursor is.
+	sendKeys(t, term, " e2e-a2")
 	if err := term.WaitFor(func(s tuitest.Screen) bool {
-		return slices.Equal(switcherSessions(s), []string{"e2e-a2"})
+		got := gotoSpaceSessions(s, true)
+		return len(got) > 0 && got[0] == "e2e-a2" && !slices.Contains(got, "e2e-b1") && !slices.Contains(got, "e2e-loose")
 	}, uiTimeout); err != nil {
-		t.Fatalf("ASSERTION: alpha/e2e-a2 did not narrow the switcher to e2e-a2: %v\n%s", err, term.Snapshot())
+		t.Fatalf("ASSERTION: space:alpha e2e-a2 did not put e2e-a2 first among alpha's sessions: %v\n%s", err, term.Snapshot())
 	}
-	saveArtifact(t, term, dir, "switcher-alpha-a2")
+	saveArtifact(t, term, dir, "goto-alpha-a2")
 	sendKeys(t, term, tuitest.Enter)
 	clientShows(t, base, "e2e-a2")
 	if err := term.WaitForText("alpha > e2e-a2", uiTimeout); err != nil {
@@ -353,19 +359,19 @@ func TestSpaceSwitcherGroupsAndNarrows(t *testing.T) {
 
 	// Plain typing is the filter it always was.
 	sendKeys(t, term, tuitest.Ctrl('b'), "S")
-	if err := term.WaitForText("Sessions", uiTimeout); err != nil {
-		t.Fatalf("the switcher did not open again: %v\n%s", err, term.Snapshot())
+	if err := term.WaitForText("Go to", uiTimeout); err != nil {
+		t.Fatalf("go-to did not open again: %v\n%s", err, term.Snapshot())
 	}
 	sendKeys(t, term, "loose")
 	if err := term.WaitFor(func(s tuitest.Screen) bool {
-		return slices.Equal(switcherSessions(s), []string{"e2e-loose"})
+		return slices.Equal(gotoSpaceSessions(s, true), []string{"e2e-loose"})
 	}, uiTimeout); err != nil {
 		t.Fatalf("ASSERTION: plain typing did not filter to e2e-loose: %v\n%s", err, term.Snapshot())
 	}
-	saveArtifact(t, term, dir, "switcher-plain")
+	saveArtifact(t, term, dir, "goto-plain")
 	sendKeys(t, term, tuitest.Enter)
 	clientShows(t, base, "e2e-loose")
-	alive(t, term, "after switching through the grouped switcher")
+	alive(t, term, "after switching through go-to")
 }
 
 // spaceDockLeft is a dock config whose left list puts a probe cell straight
@@ -507,8 +513,8 @@ func TestSpaceDockLabelNarrow(t *testing.T) {
 }
 
 // spaceUIScreens drives one client through what the invisibility test
-// compares: the rail with every session listed, then the switcher open over
-// it. Run once per binary.
+// compares: the rail with every session listed, then go-to open on its
+// sessions over it. Run once per binary.
 func spaceUIScreens(t *testing.T, base, label string) (rail, switcher string) {
 	t.Helper()
 	dir := artifactDir(t)
@@ -521,8 +527,8 @@ func spaceUIScreens(t *testing.T, base, label string) (rail, switcher string) {
 
 	windowManagementMode(t, term)
 	sendKeys(t, term, tuitest.Ctrl('b'), "S")
-	if err := term.WaitFor(func(s tuitest.Screen) bool { return len(switcherSessions(s)) == 4 }, uiTimeout); err != nil {
-		t.Fatalf("%s: the switcher never listed the four sessions: %v\n%s", label, err, term.Snapshot())
+	if err := term.WaitFor(func(s tuitest.Screen) bool { return len(gotoSpaceSessions(s, false)) == 4 }, uiTimeout); err != nil {
+		t.Fatalf("%s: go-to never listed the four sessions: %v\n%s", label, err, term.Snapshot())
 	}
 	_ = term.WaitStable(2 * time.Second)
 	switcher = term.Snapshot()
@@ -551,7 +557,7 @@ func maskRunIdentity(screen string) string {
 }
 
 // TestSpacesInvisibleWithoutSpaces: with no session in any space, the rail,
-// the switcher and the dock this build draws are the ones a build without
+// go-to and the dock this build draws are the ones a build without
 // spaces draws, screen for screen.
 //
 // It needs that build, which this suite does not make: name it with
@@ -589,6 +595,6 @@ func TestSpacesInvisibleWithoutSpaces(t *testing.T) {
 		t.Errorf("ASSERTION: with no spaces the rail differs from the baseline's\nthis build:\n%s\nbaseline:\n%s", railNow, railThen)
 	}
 	if switcherNow != switcherThen {
-		t.Errorf("ASSERTION: with no spaces the switcher differs from the baseline's\nthis build:\n%s\nbaseline:\n%s", switcherNow, switcherThen)
+		t.Errorf("ASSERTION: with no spaces go-to differs from the baseline's\nthis build:\n%s\nbaseline:\n%s", switcherNow, switcherThen)
 	}
 }
