@@ -100,9 +100,10 @@ type handoffRequest struct {
 	shownExited []string
 	// holdAfterWrite, inWindow and afterCheck are for tests: a wait after
 	// the manifest is written, a function run while the descriptors are
-	// exposed, and one run between the preflight's checks and its run.
+	// exposed, whose error stands for the exec's, and one run between the
+	// preflight's checks and its run.
 	holdAfterWrite time.Duration
-	inWindow       func()
+	inWindow       func() error
 	afterCheck     func()
 	// copyRoute runs a private copy of the binary on Linux too, as other
 	// systems do, so a test there covers that route. Only a test sets it.

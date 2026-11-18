@@ -412,7 +412,8 @@ func TestDaemonUpgradeRefusesAndChangesNothing(t *testing.T) {
 // and the same pid. The failure is an error; a hang that only the watchdog
 // ends; and a panic on a worker that rebuilds a pane's emulator, outside the
 // goroutine that recovers the adoption's own panics, which must take the
-// same fallback and not end the image for the keeper to recover.
+// same fallback and not end the image for the keeper to recover; and a panic
+// on the adoption's own goroutine, which its recover turns into the fallback.
 func TestDaemonUpgradeFallsBackToPreviousBinary(t *testing.T) {
 	requireReal(t, "runs an older tuios binary")
 	for _, tc := range []struct {
@@ -422,6 +423,7 @@ func TestDaemonUpgradeFallsBackToPreviousBinary(t *testing.T) {
 		{"error", []string{knob("handoff_fail=error")}},
 		{"hang", []string{knob("handoff_fail=hang", "handoff_watchdog_ms=1500")}},
 		{"apply-panic", []string{knob("handoff_fail=apply-panic")}},
+		{"panic", []string{knob("handoff_fail=panic")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
