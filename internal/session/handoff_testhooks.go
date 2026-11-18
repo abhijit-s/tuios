@@ -23,14 +23,26 @@ import (
 // other handoff knobs with them.
 func handoffTestOn() bool { return testknob.String("handoff") == "1" }
 
-// registerHandoffTestVerbs adds the verbs, once, when the knob asks. It
-// runs from NewDaemon: the registry is built by an init of its own, which an
-// init here could run before.
+// registerHandoffTestVerbs adds the verbs and the hooks, once, when the
+// knob asks. It runs from NewDaemon: the registry is built by an init of
+// its own, which an init here could run before.
 func registerHandoffTestVerbs() {
 	if !handoffTestOn() {
 		return
 	}
-	handoffTestOnce.Do(addHandoffTestVerbs)
+	handoffTestOnce.Do(func() {
+		addHandoffTestVerbs()
+		setHandoffTestHooks()
+	})
+}
+
+// setHandoffTestHooks sets the test-only pauses the knobs ask for:
+// handoff_verify_pause_ms holds every fan check that long between its
+// window starting and the check being recorded.
+func setHandoffTestHooks() {
+	if d := testknob.Millis("handoff_verify_pause_ms"); d > 0 {
+		fanVerifySpawnedHook = func() { time.Sleep(d) }
+	}
 }
 
 var handoffTestOnce sync.Once
