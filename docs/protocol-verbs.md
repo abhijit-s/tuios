@@ -142,6 +142,7 @@ It also has more about the verbs that need it.
 - [`release-agent-message`](#release-agent-message)
 - [`release-task`](#release-task)
 - [`remove-push`](#remove-push)
+- [`remove-space`](#remove-space)
 - [`remove-task`](#remove-task)
 - [`remove-worktree`](#remove-worktree)
 - [`rename-session`](#rename-session)
@@ -3693,6 +3694,24 @@ Remove a phone registered with register-push. Only the person, by the rules of r
 
 ```json
 {"id":1,"verb":"remove-push","params":{"device":"pixel","human_nonce":"<from attach-presence>"}}
+```
+
+### `remove-space`
+
+Remove a space: take every session in it out of it, so they join the sessions in no space and keep running. It is one change per session, not one transaction, so a failure part way leaves some sessions in the space, and calling it again takes out the rest.
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space` | string | yes |  | The space to remove. |
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_removed. |
+| `space` | string | The space that was removed. |
+| `sessions` | []string | The sessions this call took out of the space, by name. |
+
+```json
+{"id":1,"verb":"remove-space","params":{"space":"payments"}}
 ```
 
 ### `remove-task`
