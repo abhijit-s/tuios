@@ -639,7 +639,7 @@
     {
       "path": "appearance.sidebar.show_numbers",
       "type": "bool",
-      "description": "Show the switch number ahead of each session name",
+      "description": "Show the switch number ahead of each session name and space heading",
       "default": "false"
     },
     {
