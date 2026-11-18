@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"sync"
@@ -23,14 +24,50 @@ import (
 // other handoff knobs with them.
 func handoffTestOn() bool { return testknob.String("handoff") == "1" }
 
-// registerHandoffTestVerbs adds the verbs, once, when the knob asks. It
-// runs from NewDaemon: the registry is built by an init of its own, which an
-// init here could run before.
+// registerHandoffTestVerbs adds the verbs and the hooks, once, when the
+// knob asks. It runs from NewDaemon: the registry is built by an init of
+// its own, which an init here could run before.
 func registerHandoffTestVerbs() {
 	if !handoffTestOn() {
 		return
 	}
-	handoffTestOnce.Do(addHandoffTestVerbs)
+	handoffTestOnce.Do(func() {
+		addHandoffTestVerbs()
+		setHandoffTestHooks()
+	})
+}
+
+// setHandoffTestHooks sets the test-only pauses the knobs ask for:
+// handoff_verify_pause_ms holds every fan check that long between its
+// window starting and the check being recorded.
+func setHandoffTestHooks() {
+	if d := testknob.Millis("handoff_verify_pause_ms"); d > 0 {
+		fanVerifySpawnedHook = func() { time.Sleep(d) }
+	}
+}
+
+// handoffTestHold is how long daemon-upgrade holds a handoff between the
+// manifest and the exec, as test-handoff's hold_ms does:
+// the handoff_hold_ms knob, with the test verbs on.
+func handoffTestHold() time.Duration {
+	if !handoffTestOn() {
+		return 0
+	}
+	return testknob.Millis("handoff_hold_ms")
+}
+
+// handoffTestAdoptPause holds an adoption that long before anything is
+// applied, when a test asks with the handoff_adopt_pause_ms knob, in the
+// image a handoff execs but never in its fallback or an image a keeper
+// started: a span in which the new image is not up yet.
+func handoffTestAdoptPause() {
+	if !handoffTestOn() || os.Getenv(handoffFallbackEnv) != "" || os.Getenv(handoffKeptEnv) != "" {
+		return
+	}
+	if d := testknob.Millis("handoff_adopt_pause_ms"); d > 0 {
+		LogBasic("Live upgrade: pausing the adoption %s (knob handoff_adopt_pause_ms)", d)
+		time.Sleep(d)
+	}
 }
 
 var handoffTestOnce sync.Once
@@ -43,6 +80,8 @@ func addHandoffTestVerbs() {
 			{Name: "binary", Type: "string", Description: "The binary to exec. Omit for this one."},
 			{Name: "hold_ms", Type: "int", Description: "Wait this long after the manifest is written, before the clients are closed."},
 			{Name: "fork_in_window", Type: "bool", Description: "Start a long-lived child while the descriptors are exposed."},
+			{Name: "exec_fail", Type: "bool", Description: "Fail the exec, with the descriptors exposed, as an exec that returns does."},
+			{Name: "commit_delay_ms", Type: "int", Description: "Wait this long after the answer before committing."},
 			{Name: "swap_in_window", Type: "[]string", Description: "Two folders to swap by renames while the descriptors are exposed."},
 			{Name: "swap_after_check", Type: "[]string", Description: "Two folders to swap by renames between the preflight's checks and its run."},
 			{Name: "copy", Type: "bool", Description: "Run a private copy of the binary, as systems without /proc/self/fd do, on Linux too."},
@@ -69,6 +108,8 @@ func (d *Daemon) verbTestHandoff(cs *connState, params json.RawMessage) (any, *v
 		Binary         string   `json:"binary"`
 		HoldMS         int      `json:"hold_ms"`
 		ForkInWindow   bool     `json:"fork_in_window"`
+		ExecFail       bool     `json:"exec_fail"`
+		CommitDelayMS  int      `json:"commit_delay_ms"`
 		SwapInWindow   []string `json:"swap_in_window"`
 		SwapAfterCheck []string `json:"swap_after_check"`
 		Copy           bool     `json:"copy"`
@@ -84,31 +125,42 @@ func (d *Daemon) verbTestHandoff(cs *connState, params json.RawMessage) (any, *v
 		p.Binary = exe
 	}
 	req := handoffRequest{binary: p.Binary, holdAfterWrite: time.Duration(p.HoldMS) * time.Millisecond, copyRoute: p.Copy}
-	if p.ForkInWindow {
-		req.inWindow = func() {
+	switch {
+	case p.ForkInWindow:
+		req.inWindow = func() error {
 			//tuios:allow-exec a test-only child that must not inherit the exposed descriptors
 			go func() { _ = exec.Command("sleep", "20.4242").Start() }()
 			time.Sleep(300 * time.Millisecond)
+			return nil
 		}
+	case p.ExecFail:
+		req.inWindow = func() error { return errors.New("the exec failed on purpose (test-handoff exec_fail)") }
 	}
 	for _, swap := range []struct {
-		name  string
-		pair  []string
-		field *func()
-	}{{"swap_in_window", p.SwapInWindow, &req.inWindow}, {"swap_after_check", p.SwapAfterCheck, &req.afterCheck}} {
+		name string
+		pair []string
+		set  func(func())
+	}{
+		{"swap_in_window", p.SwapInWindow, func(f func()) { req.inWindow = func() error { f(); return nil } }},
+		{"swap_after_check", p.SwapAfterCheck, func(f func()) { req.afterCheck = f }},
+	} {
 		if swap.pair == nil {
 			continue
 		}
 		if len(swap.pair) != 2 {
 			return nil, invalidParam(swap.name, swap.name+" must be two folder paths")
 		}
-		*swap.field = swapFolders(swap.pair[0], swap.pair[1])
+		swap.set(swapFolders(swap.pair[0], swap.pair[1]))
 	}
 	run, err := d.prepareHandoff(req)
 	if err != nil {
 		return nil, newVerbError(ErrVerbInternal, err.Error())
 	}
-	cs.takeover = func(*bufio.Reader) { _ = run.commit() }
+	delay := time.Duration(p.CommitDelayMS) * time.Millisecond
+	cs.takeover = func(*bufio.Reader) {
+		time.Sleep(delay)
+		_ = run.commit()
+	}
 	return map[string]any{"pid": os.Getpid(), "panes": run.panes, "manifest_bytes": run.manifestBytes}, nil
 }
 

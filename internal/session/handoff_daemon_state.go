@@ -146,3 +146,95 @@ func (b *agentBus) restore(m handoffMail) {
 		b.noticed[inbox] = noticeMark{id: n.ID, session: n.Session, lease: n.Lease, leaseTo: n.LeaseTo, leaseUntil: n.LeaseUntil}
 	}
 }
+
+// handoffReplies is the person's reply history. It rides in the manifest
+// with the pane screens and the pane-token key, under the same rules: a
+// memfd on Linux, an unlinked owner-only file elsewhere. Losing it would make
+// the reply editor forget what was sent, which a live upgrade promises not to.
+type handoffReplies struct {
+	Targets map[string][]replyHistoryEntry `json:"targets,omitempty"`
+	// Order is the targets, least recently used first.
+	Order []string `json:"order,omitempty"`
+}
+
+// handoffState is the history, every target's entries copied.
+func (h *replyHistory) handoffState() handoffReplies {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := handoffReplies{Order: slices.Clone(h.order)}
+	if len(h.targets) > 0 {
+		r.Targets = make(map[string][]replyHistoryEntry, len(h.targets))
+		for t, l := range h.targets {
+			r.Targets[t] = slices.Clone(l)
+		}
+	}
+	return r
+}
+
+// restore puts a carried history into an empty one, and counts its bytes.
+func (h *replyHistory) restore(r handoffReplies) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.targets, h.order, h.bytes = r.Targets, r.Order, 0
+	for _, l := range h.targets {
+		for _, e := range l {
+			h.bytes += entryBytes(e)
+		}
+	}
+}
+
+// handoffActivityRing is one pane's agent activity ring, as agent-activity
+// and the recap read it.
+type handoffActivityRing struct {
+	Session string `json:"session"`
+	Window  string `json:"window"`
+	// Seq is the newest entry's, which is also how many the pane has had.
+	Seq uint64 `json:"seq"`
+	// Entries are oldest first, and Turns each one's finished turns, which
+	// the entry keeps off the wire.
+	Entries []AgentActivityEntry `json:"entries,omitempty"`
+	Turns   []uint64             `json:"turns,omitempty"`
+}
+
+// handoffState is every pane's ring.
+func (a *activityStore) handoffState() []handoffActivityRing {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]handoffActivityRing, 0, len(a.rings))
+	for key, ring := range a.rings {
+		rec := handoffActivityRing{Session: key.session, Window: key.window, Seq: ring.seq, Entries: ring.ordered()}
+		for _, e := range rec.Entries {
+			rec.Turns = append(rec.Turns, e.turns)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// restore puts carried rings into an empty store, numbering on from where
+// each stopped.
+func (a *activityStore) restore(rings []handoffActivityRing) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, rec := range rings {
+		ring := &activityRing{seq: rec.Seq}
+		for i, e := range rec.Entries {
+			if i < len(rec.Turns) {
+				e.turns = rec.Turns[i]
+			}
+			if len(ring.entries) < activityRingSize {
+				ring.entries = append(ring.entries, e)
+				continue
+			}
+			ring.entries[ring.start] = e
+			ring.start = (ring.start + 1) % len(ring.entries)
+		}
+		a.rings[activityKey{rec.Session, rec.Window}] = ring
+	}
+}

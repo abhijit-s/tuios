@@ -334,6 +334,7 @@ func upgradeLive(say func(string, ...any), binary string) (upgradeOutcome, error
 		PID      int    `json:"pid"`
 		Instance string `json:"instance"`
 		Version  string `json:"daemon_version"`
+		Handoff  int    `json:"handoff"`
 	}
 	_ = jsonx.Unmarshal(raw, &before)
 	o.From = before.Version
@@ -341,7 +342,7 @@ func upgradeLive(say func(string, ...any), binary string) (upgradeOutcome, error
 	// The same run the daemon makes, made here first: it says what the
 	// binary is, and it pays a new file's first exec before the daemon
 	// pauses anything.
-	acc, err := handoffAcceptsOf(binary)
+	acc, err := handoffAcceptsOf(binary, before.Handoff)
 	if err != nil {
 		_ = client.Close()
 		return o, &notLiveError{
@@ -356,7 +357,11 @@ func upgradeLive(say func(string, ...any), binary string) (upgradeOutcome, error
 	if os.Getenv("TUIOS_PANE_ID") != "" {
 		say("Asking you to confirm the upgrade in the tuios dialog...\n")
 	}
-	say("Checking %s (%s) accepts this daemon's state (handoff v%d)... ", binary, acc.Version, session.HandoffVersion)
+	if before.Handoff > 0 {
+		say("Checking %s (%s) accepts this daemon's state (handoff v%d)... ", binary, acc.Version, before.Handoff)
+	} else {
+		say("Checking %s (%s) accepts this daemon's state... ", binary, acc.Version)
+	}
 
 	started := time.Now()
 	// From a pane the daemon waits for the person's answer before it starts.
@@ -427,7 +432,7 @@ func upgradeLive(say func(string, ...any), binary string) (upgradeOutcome, error
 		return o, &diagnosticError{
 			What:  fmt.Sprintf("%s died before it was up, so the daemon was started again from %s, as pid %d (was %d).", binary, o.To, after.PID, before.PID),
 			Cause: "the new binary crashed or was killed while it took the panes over. The keeper the upgrade left holding them brought the previous binary back. The daemon log says what it saw.",
-			Fix:   "every program is still running, with the same pid. The daemon is no longer their parent: on Linux the exit status of a program that ends from now on is not known. Run 'tuios logs' to see what failed.",
+			Fix:   "every program is still running, with the same pid. The daemon is no longer their parent: on Linux before 6.15 the exit status of a program that ends from now on is not known. Run 'tuios logs' to see what failed.",
 		}
 	}
 	if o.Fallback {
@@ -595,6 +600,8 @@ type upgradedDaemon struct {
 	Instance string                `json:"instance"`
 	Version  string                `json:"daemon_version"`
 	Upgrade  *session.HandoffStats `json:"upgrade"`
+	// Failed is why the image that answers put an upgrade back.
+	Failed *session.HandoffFailure `json:"upgrade_failed"`
 }
 
 // awaitUpgradedDaemon waits for a hello from an image other than old. Between
@@ -616,11 +623,7 @@ func awaitUpgradedDaemon(old string, wait time.Duration) (upgradedDaemon, error)
 					if h.Instance != old {
 						return h, nil
 					}
-					return h, &diagnosticError{
-						What:  "The daemon could not exec the new binary and carried on as it was.",
-						Cause: "the exec failed after the clients were dropped. The daemon log says why.",
-						Fix:   "every program is still running. Attach again, and run 'tuios logs' to see what failed.",
-					}
+					return h, putBackError(h)
 				}
 			}
 		}
@@ -634,8 +637,50 @@ func awaitUpgradedDaemon(old string, wait time.Duration) (upgradedDaemon, error)
 	}
 }
 
-// handoffAcceptsOf runs binary's handoff-accepts.
-func handoffAcceptsOf(binary string) (session.HandoffAccepts, error) {
+// putBackError is the failure of an upgrade the daemon answered and then put
+// back, by the stage the daemon's hello reports. One put back before the exec
+// changed nothing, as a refusal does, so --or-restart may restart.
+func putBackError(h upgradedDaemon) error {
+	f := h.Failed
+	if f == nil {
+		return &diagnosticError{
+			What:  "The daemon did not take the new binary and carried on as it was.",
+			Cause: "it put the upgrade back after it answered. The daemon log says why.",
+			Fix:   "every program is still running. Run 'tuios logs' to see what failed.",
+		}
+	}
+	switch f.Stage {
+	case session.HandoffFailedPreflight:
+		return &notLiveError{
+			reason: "the binary was replaced after it was checked, and the file there now failed the check", running: true, from: h.Version,
+			err: &diagnosticError{
+				What:  fmt.Sprintf("%s was replaced after the daemon checked it, and the file there now cannot take the daemon over.", f.Binary),
+				Cause: plainLine(f.Error),
+				Fix:   "nothing was changed: every pane and client is as it was. Run 'tuios daemon upgrade' again once the binary is in place.",
+			},
+		}
+	case session.HandoffFailedAbandoned:
+		return &notLiveError{
+			reason: "the daemon put the upgrade back before it started it", running: true, from: h.Version,
+			err: &diagnosticError{
+				What:  "The daemon put the upgrade back before it started the new binary.",
+				Cause: plainLine(f.Error),
+				Fix:   "nothing was changed: every pane and client is as it was. Run 'tuios daemon upgrade' again.",
+			},
+		}
+	}
+	return &diagnosticError{
+		What:  "The daemon could not exec the new binary and carried on as it was.",
+		Cause: plainLine(f.Error),
+		Fix:   "every program is still running. Attach again, and run 'tuios logs' to see what failed.",
+	}
+}
+
+// handoffAcceptsOf runs binary's handoff-accepts, and checks it reads the
+// manifest version the daemon writes. The daemon's version is its hello's,
+// not this build's: the CLI may be newer or older than the daemon. A daemon
+// whose hello names none leaves the check to its own preflight.
+func handoffAcceptsOf(binary string, writes int) (session.HandoffAccepts, error) {
 	var acc session.HandoffAccepts
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -649,8 +694,8 @@ func handoffAcceptsOf(binary string) (session.HandoffAccepts, error) {
 	if err := jsonx.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &acc); err != nil {
 		return acc, errors.New("it answered handoff-accepts with something that is not its answer")
 	}
-	if session.HandoffVersion < acc.Handoff[0] || session.HandoffVersion > acc.Handoff[1] {
-		return acc, errfmt.Errorf("it reads handoff v%d to v%d, and this daemon writes v%d", acc.Handoff[0], acc.Handoff[1], session.HandoffVersion)
+	if writes > 0 && (writes < acc.Handoff[0] || writes > acc.Handoff[1]) {
+		return acc, errfmt.Errorf("it reads handoff v%d to v%d, and this daemon writes v%d", acc.Handoff[0], acc.Handoff[1], writes)
 	}
 	return acc, nil
 }

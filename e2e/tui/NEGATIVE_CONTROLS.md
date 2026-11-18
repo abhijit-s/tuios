@@ -9634,6 +9634,7 @@ TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios TUIOS_E2E_HANDOFF_MEASURE=1 \
 - `TestDaemonUpgradeKeepsPaneProcesses` (PR 4) is driven by the command from this PR on.
 - `TestAttachedClientIsToldToReattach`: a real attached client exits with status 0 and prints "The daemon was upgraded to dev. Your programs are still running. Run 'tuios attach e2e-reattach' to continue."; the command reports "1 attached client was told to attach again".
 - `TestFederationLinkRedialsAfterUpgrade`: a daemon linked to a host through the ssh stand-in of `hosts_manage_test.go` has the link up after the upgrade, with one live link child, a new one, and none defunct.
+- `TestFederationLinkToAnotherMachineAfterUpgrade` (`daemon_upgrade_sshd_test.go`, opt in with `TUIOS_E2E_SSHD=1`): the far end of the link is another machine, a Docker container from `testdata/sshd` running sshd and its own daemon of a Linux build of the checkout, reached with the real `ssh` through `TUIOS_SSH` and a client config, key and known_hosts file of the test's own (`-F`, nothing in `~/.ssh`). After the upgrade the link is up, the daemon kept its pid on a new image and has one live ssh child for the link, a new one, and no defunct child, the old image's ssh pid is no longer its child, the container runs one `stdio-proxy` and not two, and the local pane kept its pid. The test skips without Docker, a Linux engine or ssh.
 - `TestDaemonUpgradeRefusalNamesTheServer`: an upgrade of a named server to `false` is refused, and the refusal says to run `tuios --server <name> kill-server`, never the bare `tuios kill-server` that stops the default daemon.
 - `TestDaemonUpgradeFromAPaneIsRefused`: a pane under the default open mode, which holds admin, runs `tuios daemon upgrade --binary <copy>` with no client attached. It must exit non-zero with "daemon-upgrade is for the person", the daemon's image must not change, and the same upgrade from outside every pane then goes through. Run on 2026-10-28 on macOS arm64 (Go 1.26.10). With a client attached the pane's upgrade asks the person; see "A pane's upgrade confirmed at a client" below.
 
@@ -9647,12 +9648,20 @@ Run on 2026-10-17 on macOS arm64, one build per control.
 | The refusal names no server | `killServerCommand` returns the bare `tuios kill-server` | `TestDaemonUpgradeRefusalNamesTheServer`: "the refusal on server e2e-upname does not say to run 'tuios --server e2e-upname kill-server'", "… says to run the bare 'tuios kill-server', which stops the default daemon" | **caught** |
 | A pane with admin may upgrade (2026-10-28) | the `mayActAsHuman` check in `verbDaemonUpgrade` made false | `TestDaemonUpgradeFromAPaneIsRefused`, 2 runs of 2: "a pane upgraded the daemon ({PID:38155 Instance:3731d834-…} then {PID:38155 Instance:bef886f4-…})" | **caught** |
 | The old image does not stop its links | `d.federation.Stop()` cut from `prepare` | none | **not caught** |
+| The old image does not stop its links | `d.federation.Stop()` cut from `prepare` | `TestFederationLinkToAnotherMachineAfterUpgrade`, 3 of 3 runs: "after the upgrade the daemon has defunct children nothing waits for: [49297 <defunct> <defunct>]", "the old image's ssh, pid 49297, is still the daemon's child after the upgrade". `TestFederationLinkRedialsAfterUpgrade` still passes, see below | **caught** |
 
-The last control is not caught by this rig. The stand-in's host is this daemon itself, so the link's relay is a client of the daemon, and the upgrade closing every client ends the relay before the exec, which the old image then reaps. A link to a real machine does not end that way; with the stop cut, its ssh child would stay this pid's child across the exec, unread and never waited for. The stop is kept on the strength of that reasoning, not of a test.
+The last control is caught only by the link to the container. In `TestFederationLinkRedialsAfterUpgrade` the stand-in's host is this daemon itself, so the link's relay is a client of the daemon, and the upgrade closing every client ends the relay before the exec, which the old image then reaps. A link to another machine is not a client of the daemon, so its ssh is still running at the exec. The exec closes the old image's ends of the ssh's pipes (Go opens them close-on-exec), ssh sees its input end, the far `stdio-proxy` exits, and ssh exits within the 10 s the test waits: the container is back to one proxy. Nothing in the new image waits for that pid (every wait in the daemon is for a pane's own pid), so it stays a defunct child of the daemon for the daemon's life, one more per link at every upgrade. The stop is needed: it closes the link and lets the old image's `cmd.Wait` reap the ssh before the exec.
+
+The container test needs Docker with a Linux engine. The first run builds the image `tuios-e2e-sshd` (one `apk add openssh-server`, so the network); later runs reuse it. `TUIOS_E2E_SSHD_IMAGE` renames the image and the containers, which are removed when the test ends. The test builds the checkout for the engine's architecture with `CGO_ENABLED=0` and copies it into the container. Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9, Docker 29.2.1, linux/arm64, `--cpus 2`) against feat/live-handoff-sshd-test.
 
 ```sh
 TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
   go test -count=1 -run '^(TestDaemonUpgradeCommandKeepsPanes|TestAttachedClientIsToldToReattach|TestFederationLinkRedialsAfterUpgrade|TestDaemonUpgradeRefusalNamesTheServer|TestDaemonUpgradeFromAPaneIsRefused)$' .
+```
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_SSHD=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^TestFederationLinkToAnotherMachineAfterUpgrade$' .
 ```
 
 ### A pane's upgrade confirmed at a client
@@ -9747,7 +9756,7 @@ Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against the branch feat/
 | The keeper runs the daemon's own `/proc/self/fd/N` (Linux, 2026-10-28) | `keeperBinary` returns `prev.path`, which names the binary's descriptor in the daemon, not where the keeper holds it | every case of `TestDaemonUpgradeSurvivesACrashOfTheNewImage`, 2 runs of 2, in Docker (`golang:1.26.10`, Linux arm64): "call hello: exit status 3: The TUIOS daemon is not running, but a stale socket is left over" (the keeper could not exec the previous binary, and the panes ended) | **caught** |
 | The keeper starts with stderr on `/dev/null` (macOS, 2026-11-01) | `startKeeper` gives the keeper `null.Fd()` as descriptor 2 instead of `keeperStderr(null)` | every case of `TestDaemonUpgradeSurvivesACrashOfTheNewImage`, and only its new assertion: "the restored daemon's stderr is \"/dev/null\", want the daemon log …/XDG_STATE_HOME/tuios/daemon.log" (the first daemon's read the daemon log) | **caught** |
 
-The wait control is caught only by the exit status, which the test checks on macOS alone: on Linux a non-child's status is not known, so there the same cut would leave the exit code at -1 either way and pass. The pane's pid, its output and the restored daemon all look right under that cut, because a recorded exit does not close a window by itself.
+The wait control is caught here only by the exit status, which the test checked on macOS alone: on Linux a non-child's status was not known, so there the same cut left the exit code at -1 either way and passed. The pane's pid, its output and the restored daemon all look right under that cut, because a recorded exit does not close a window by itself. The test now also checks that the pane does not read as exited before it is told to exit, which catches the cut on Linux: see "Linux" below.
 
 ```sh
 TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
@@ -9853,6 +9862,7 @@ Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handof
 | A colour push reaches a held session | the `reportsHeld` check in `applyReportColors` made `if false` | `TestSelfExecFreezesPaneDuringHandoff`: "the program heard 1 scheme reports by the handoff's end, 0 before it: [2]" | **caught** |
 | A put-back drops the held size | `Resume`'s `thaw` skips the `resizeStreamLocked` of the held size | `TestHandoffPutBackAppliesWhatWasHeld`: "after the put-back the pane is 28x98, want 33x117", "the kernel gives the program 28x98", "the program's last in-band size report is not 33x117: [28x98]" | **caught** |
 | A put-back drops the held colours | `releaseReportColors` skips the apply of the push it held | `TestHandoffPutBackAppliesWhatWasHeld`: "the program was not told of the light scheme pushed during the freeze: []" | **caught** |
+| A reply the rebuild queues is sent (ghostty) | the `TakeResponses` drain cut from `applyHandoffPanes`, `-tags ghostty` | `TestSelfExecFreezesPaneDuringHandoff`: "the program heard 2 in-band size reports by the handoff's end, 1 before it: [28x98 28x98]". The pure Go emulator queues none on a snapshot, so the pure build passes either way; the first ghostty run of the handoff set found it | **caught** (ghostty) |
 
 Not covered by a test: the cell size in pixels a TUI client reports (`UpdatePixelDimensions`), which no verb sends. It is held by the same flag, under `terminalMu` for the emulator and `winsizeMu` for the kernel, and applied by the same `thaw`.
 
@@ -9957,6 +9967,272 @@ The `TUIOS_PANE_ID` case alone (without the first control) is not caught by thes
 ```sh
 TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
   go test -count=1 -run '^(TestHostsSyncInAPaneUpgradesLiveAfterYes|TestHostsSyncInAPaneLeavesTheDaemonWithoutYes|TestOrRestartFromAPaneNeverRestarts)$' .
+### What a window holds outside the session state (handoff version 4)
+
+`e2e/tui/handoff_settings_test.go` covers what section 7.2 of the spec carries from version 4 on. Each test hands the panes to a new image with `test-handoff` and checks the window is still there before it checks the setting.
+`e2e/tui/handoff_settings_test.go` covers what section 7.3 of the spec carries from version 3 on. Each test hands the panes to a new image with `test-handoff` and checks the window is still there before it checks the setting.
+
+- `TestSelfExecClosesCloseOnExitWindows`: three windows made with `new-window`. "during" (`close_on_exit`) exits 2 s after it starts, inside a 3.5 s hold between the manifest and the exec, and must close once the new image is up; "after" (`close_on_exit`) exits when a line is typed after the handoff and must close; "plain" exits the same way and must stay, reading 4. The handoff must carry four panes, so "during" was not closed by the old image first.
+- `TestSelfExecKeepsWorkspaceReturn`: two sessions with a `close_on_exit` job pane alone on workspace 5, which they show. "ret" came there with `select-workspace` `return_to` 3 from workspace 1, as `xpanes` does; "trail" came from 3, which it came to from 1. When the job exits after the handoff both must show 3.
+- `TestSelfExecKeepsSessionOrder`: five sessions made in the reverse of their names' order, the second used last. After the handoff `list-sessions` lists them in the same order with the same `created` and `last_active` seconds, and `session-info` with no session names the same one. The handoff runs more than a second after the last activity, so a session stamped at the handoff reports a later second.
+- `TestSelfExecKeepsPluginPane`: a herdr plugin's split pane (fixture `panes`, entry `side`) answers `plugin.pane.focus` before and after the handoff, and its window closes when its program is sent `SIGTERM` after it.
+- `TestSelfExecKeepsProtocolPane`: `start-agent <fakeacp> --protocol acp`; `list-agents` names protocol `acp` before and after.
+- `TestSelfExecKeepsPaneCreator`: with `[agents] enabled = false`, pane A opens B with `tuios call new-window`, and both B and the control C (opened by the test) run `cat` as a job of their shell. A's `send-text` into B exits 0 and into C exits 1 before the handoff and after, and B shows A's text.
+- `TestSelfExecFollowsMovedWindow`: a window moved from alpha to beta takes `set-agent-state` naming alpha and the window before and after the handoff, and beta reads the state.
+- `TestSelfExecKeepsReportColors`: a client with the `dracula` theme behind the light stand-in host pushes the theme's colours, then closes. After the handoff, with no client attached, the pane's OSC 11, 10 and 4;1 answers are still the theme's.
+- `TestDaemonUpgradeAcrossHandoffVersions`, with `TUIOS_E2E_HANDOFF_PREV_BIN` naming a build of upstream main at 6c31c3c10 (handoff version 3): a daemon of that build hands its panes to this one, which adopts them with the same pids and a counter with no gap; this build's daemon refuses to hand over to that build ("cannot read this daemon's state. This daemon writes handoff v4, and that binary reads v2 to v3") with nothing changed; and a version 3 daemon whose new image fails to adopt (knob `handoff_fail=error`) falls back to the version 3 binary with the same pids: `tuios.prev`, the copy it kept, on macOS, and the binary itself on Linux, where the running image is kept as an open descriptor. Its far-hold case runs the far machine of a two-machine pool on that build: a pane there holds a card of home's (the manifest's `far_holds`), and that machine has dispatch settings of its own (paused, quiet hours). After a real `tuios daemon upgrade` to this build, the settings read the same and closing the pane lets the card go on home. Skipped without the variable.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff-close-on-exit, one build per control, each cutting one line from the manifest writer.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| Drop `CloseOnExit` | `CloseOnExit: p.closeOnExit` cut from `handoffRecord` | `TestSelfExecClosesCloseOnExitWindows`: "the close_on_exit window whose program exited during the handoff stayed open", "the close_on_exit window whose program exited after the handoff stayed open" | **caught** |
+| Drop `ReturnTo` | `rec.ReturnTo = maps.Clone(s.returnTo)` cut from `Session.handoffRecord` | `TestSelfExecKeepsWorkspaceReturn`: "session ret shows workspace 1 after its job ended, want 3" | **caught** |
+| Drop `WorkspaceTrail` | `rec.WorkspaceTrail = ...` cut | `TestSelfExecKeepsWorkspaceReturn`: "session trail shows workspace 1 after its job ended, want 3" | **caught** |
+| Drop `Created` | `rec.Created = ...` cut | `TestSelfExecKeepsSessionOrder`: "session e2e-ord-e reports it was created at 1792210438 after the handoff, and at 1792210436 before", and the same for the other four. An earlier version of the test checked only the order and `session-info`, and passed under this control in two runs of three: five sessions in a small map come back in a rotation of the order they were made in, so the times are what is checked now | **caught** |
+| Drop `LastActive` | `rec.LastActive = ...` cut | `TestSelfExecKeepsSessionOrder`: "a call naming no session acts on \"e2e-ord-a\" after the handoff, and on \"e2e-ord-d\" before", "session e2e-ord-e reports it was last active at 1792210441 after the handoff, and at 1792210440 before" | **caught** |
+| Drop `ReportColors` | `rec.ReportColors = ...` cut | `TestSelfExecKeepsReportColors`: "after the handoff a pane's OSC 11 query was answered \"rgb:0000/0000/0000\", want the theme's \"rgb:1e1e/1f1f/2828\"", and the same for OSC 10 and 4;1 | **caught** |
+| Drop `PluginPanes` | the `dr.PluginPanes[id] = ...` line cut from `handoffWindowRecords` | `TestSelfExecKeepsPluginPane`: "after the handoff plugin.pane.focus answered map[code:plugin_pane_not_found ...], want plugin_pane_focused" | **caught** |
+| Drop `ProtocolPanes` | `dr.ProtocolPanes = ...` cut | `TestSelfExecKeepsProtocolPane`: "list-agents names protocol \"\" after the handoff, want acp" | **caught** |
+| Drop `PaneCreators` | `dr.PaneCreators = ...` cut | `TestSelfExecKeepsPaneCreator`: "after the handoff A typing into the pane it opened exited 1 (B shows it: false), want 0" | **caught** |
+| Drop `MovedWindows` | the `dr.MovedWindows[id] = rec` line cut | `TestSelfExecFollowsMovedWindow`: "after the handoff a call naming alpha did not reach the moved window: ... window_not_found" | **caught** |
+| Refuse older manifests | `MinHandoffVersion = 4` | `TestDaemonUpgradeAcrossHandoffVersions/older_to_newer_and_back` and `/fallback_to_the_older_binary`: "cannot read this daemon's state. This daemon writes handoff v3, and that binary reads v4 to v4" (run again on 2026-11-03 on macOS arm64, Go 1.27.3, with the previous build at upstream main 6c31c3c10) | **caught** |
+| Drop the far holds of a version 3 manifest | the `m.Daemon.FarHolds` loop cut from `adopt` | `TestDaemonUpgradeAcrossHandoffVersions/task_holds_and_dispatch_settings_from_the_older_build`: "t1 on home was not let go when its pane on build closed after build's upgrade from the older build"; the other two cases pass. Run on 2026-11-09 on macOS arm64 with the previous build at upstream main c29f871bf (handoff version 3, with `far_holds`), after the rebase onto it; the unchanged build passes all three cases | **caught** |
+| Fall back to the new binary, not the older one | `reexec` in `internal/session/handoff_fallback.go` execs `os.Executable()` in place of the binary the manifest names | `TestDaemonUpgradeAcrossHandoffVersions/fallback_to_the_older_binary`: "the older binary did not take the panes back: runs …/handoff/exec-…/tuios, stats map[… fallback:true …]"; the other two cases pass. The check accepts `tuios.prev` (macOS) or the file `TUIOS_E2E_HANDOFF_PREV_BIN` names (Linux, where no copy is written). Run on 2026-11-18 on macOS arm64 with the previous build at upstream main 89ae8eb65; the unchanged build passes all three cases | **caught** |
+
+Not covered by a test: a `close_on_exit` or popup pane that the old image reaped before the reap gates shut, and whose queued close had not run when the manifest was written. The window between the reap and the close is a goroutine's start, and no hook holds it open; the new image's close of such a pane is checked by reading `adopt`.
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios TUIOS_E2E_HANDOFF_PREV_BIN=/path/to/tuios-handoff-v3 \
+  go test -count=1 -run '^(TestSelfExecClosesCloseOnExitWindows|TestSelfExecKeepsWorkspaceReturn|TestSelfExecKeepsSessionOrder|TestSelfExecKeepsPluginPane|TestSelfExecKeepsProtocolPane|TestSelfExecKeepsPaneCreator|TestSelfExecFollowsMovedWindow|TestSelfExecKeepsReportColors|TestDaemonUpgradeAcrossHandoffVersions)$' .
+```
+
+### Linux
+
+The live-handoff tests on Linux arm64: a Debian 13 container (Go 1.26.9, `CGO_ENABLED=0`, 3 CPUs, the default seccomp profile) on colima's kernel 6.8, and an Ubuntu 26.04 VM with kernel 7.0 for what depends on the kernel. Each control is a patch applied to a copy of the source for one build; the rest of the tree is the branch feat/live-handoff-linux.
+
+- `TestDaemonUpgradeRightAfterAnUpgrade`: the second upgrade is asked for the moment the first new image answers hello, and must go through with every pane's pid. Its artifact says whether the kept `tuios.prev` was a link or a copy of the binary; only a copy (the binary on another file system than the state folder, as `/out/bin` on a volume against `/tmp` in the container) leaves a span wide enough to hit. On macOS, with both on one volume, it is a link, and the test cannot catch the control there.
+- `TestDaemonUpgradeSurvivesACrashOfTheNewImage`, extended: after the recovery, a `wait-for window-exit` with a 300 ms timeout must time out while the pane's program still runs; after it is told to exit, its process must be gone, and wait-for and the kept-open window must give 9 where the kernel tells a non-parent the status (macOS; Linux 6.15 and later, read from `/proc/sys/kernel/osrelease`), and elsewhere omit `exit_code` and say "[The program ended. Its exit status is not known.]".
+
+Run on 2026-10-17, one build per control.
+
+| Control | How | Kernel | Test that fails | Verdict |
+| --- | --- | --- | --- | --- |
+| The kept binary is not waited for | the fix reverted: `prevMu` taken only inside `keepPrevBinary` | 6.8 | `TestDaemonUpgradeRightAfterAnUpgrade`: "an upgrade asked for as the first new image answered was refused (binary kept as copy): ... this daemon kept no copy of its binary to fall back to"; `TestSelfExecAdoptsPanes/fork_in_the_exposed_window`: the same refusal | **caught** |
+| No wait for a pane that is not the daemon's child | `&& false` appended to the `foreign` condition in `monitorExit`, after the peek | 6.8 | every case of `TestDaemonUpgradeSurvivesACrashOfTheNewImage`: "the pane read as exited while its program still ran: <nil>" | **caught** |
+| wait-for reports a lost status as -1 | the `exitStatusLost` check cut from `exitResult` | 6.8 | every case: "wait-for reports exit_code -1 for a pane whose status this kernel does not give a non-parent" | **caught** |
+| The window shows a lost status as -1 | the `exitStatusLost` case cut from `exitNoteText` | 6.8 | every case: "the kept-open pane says \"[The program exited with status -1.]\", want the status named as not known" | **caught** |
+| No status from the pidfd | `waitForeignExit` returns `-1, 0` after poll instead of `pidfdExitStatus` | 7.0 | every case: "the pane that exited 9 after the crash reads 0 (known false)", "the kept-open pane says \"[The program ended. Its exit status is not known.]\" after its program exited 9" | **caught** |
+| No wait for the reap | `pidfdExitStatus(fd, 0)`: one try as poll fires | 7.0 | `killed-at-start` and `killed-once-serving`: the same two messages; `panic-while-adopting` and `fallback-also-dies` passed, where init had reaped the pane before the first try | **caught** (2 of 4 cases) |
+
+A first form of the wait control, `false &&` in front of the condition, also skipped the non-reaping peek, so the old image's `monitorExit` reaped with the gate held and the first handoff hung in `reapGate.shut`. That is a broken control, not a finding: the peek is what the gate relies on, and the control kept above leaves it in.
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^(TestDaemonUpgradeRightAfterAnUpgrade|TestSelfExecAdoptsPanes|TestDaemonUpgradeSurvivesACrashOfTheNewImage)$' .
+```
+
+### The spec review's fixes: fan check race, apply panic, session records
+
+- `TestDaemonUpgradeRefusesWhileAFanCheckStarts`: a test-only pause (knob `handoff_verify_pause_ms`) holds a fan check between its verify window starting and its record being set, and the test asks for a handoff inside that gap. It must be refused naming the fan check, the daemon's image must not change, and the check's result must arrive as passed. It fails its own guard if the check already reads running, so it can only pass inside the gap.
+- `TestDaemonUpgradeFallsBackToPreviousBinary/apply-panic`: knob `handoff_fail=apply-panic` panics inside a worker that rebuilds a pane's emulator in the new image. The daemon must fall back in place: same pid, running `handoff/tuios.prev`, `fallback` true, `recovered` false, every pane's pid kept and no gap in the counter.
+- `TestSelfExecFollowsRenamedSession`: alpha is renamed omega before a self-exec, and a call naming alpha afterwards must reach the window, which omega then reads.
+- `TestSelfExecKeepsStash`: a file stashed before a self-exec is listed and reads back the same bytes after it, and its stored copy is deleted within 5 s once its session is killed.
+
+Each control is one build with one cut, run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against the branch feat/live-handoff. With the fixes, the handoff set and these tests passed 58 with 2 skips.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| The fan check's hold is taken once its window is in | the hold before `AddDaemonWindowWith` cut, and taken again in the reader's branch after it | `TestDaemonUpgradeRefusesWhileAFanCheckStarts`: "the upgrade was not refused while a fan check started: <nil>", "the daemon's image changed although the upgrade was refused", "the fan check's result did not arrive as passed" | **caught** |
+| A worker's panic is not recovered | `forEachBounded` calls `fn(i)` instead of `run(i)` | `TestDaemonUpgradeFallsBackToPreviousBinary/apply-panic`: "the daemon's pid changed from 15935 to 15973" (the new image died, and the keeper restored the panes under a new daemon) | **caught** |
+| The session records are not restored | the `restoreSessionRecords` call cut from adoption | `TestSelfExecFollowsRenamedSession`: "after the handoff a call naming alpha did not reach the renamed session: ... session_not_found"; `TestSelfExecKeepsStash`: "after the handoff the stash does not list ...", "the stashed file does not read back", "the stashed file ... outlived its session after the handoff" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^(TestDaemonUpgradeRefusesWhileAFanCheckStarts|TestDaemonUpgradeFallsBackToPreviousBinary|TestSelfExecFollowsRenamedSession|TestSelfExecKeepsStash)$' .
+```
+
+### A handoff put back after it answered names its cause
+
+- `TestDaemonUpgradeNamesAReplacedBinary`: a daemon started with knob `handoff_hold_ms=4000` holds `daemon-upgrade`'s handoff before the exec. `tuios daemon upgrade --binary <copy> --json` runs, and once the daemon has started the handoff's keeper (its preflight passed) the copy is replaced by a script that is not a tuios. The command must fail saying the binary was replaced after the daemon checked it, with nothing changed, never that the exec failed; `--json` must report `refused`; the daemon's image and every pane's pid must be unchanged.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| The put-back is not recorded | the `handoffFailed.Store` in `handoffRun.fail` cut | `TestDaemonUpgradeNamesAReplacedBinary`: "daemon upgrade does not say the binary was replaced after the check, with nothing changed", "daemon upgrade --json reports action failed, want refused" | **caught** |
+
+The branch before the record reported this case as "The daemon could not exec the new binary and carried on as it was. ... the exec failed after the clients were dropped", which is the cause the test rules out.
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestDaemonUpgradeNamesAReplacedBinary$' .
+```
+
+### History depth and the emulator backend across a handoff
+
+- `TestSelfExecKeepsScrollbackDepth`: a daemon started with `scrollback_lines = 300`, whose config is then changed to 5000 without applying it, hands a pane over; the pane then prints 2000 lines and must hold at most 300 rows of history. The handoff's stats must name the same emulator before and after. On libghostty-vt a depth of 300 held 40 rows here, and 1976 without the record, so the test bounds the depth from above only.
+- `TestDaemonUpgradeAcrossBackends`, with `TUIOS_E2E_OTHER_BACKEND_BIN` naming a build with the other backend: `tuios daemon upgrade` to it keeps every pane's pid and its screen, the stats name two emulators, and `tuios logs` says the panes were rebuilt in the other one. Skipped without the variable. Run both ways: a pure Go daemon to a `-tags ghostty` build, and back.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff. A control of the new image's adoption is built with the backend of the image that adopts.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| The depth is not carried (pure Go) | `rec.ScrollbackLines = s.scrollbackLines()` cut from `Session.handoffRecord` | `TestSelfExecKeepsScrollbackDepth`: "after the handoff the pane holds 1976 rows of history, more than the 300 its session was made with" | **caught** |
+| The depth is not carried (ghostty) | the same cut, `-tags ghostty`, with a ghostty binary under test | `TestSelfExecKeepsScrollbackDepth`: the same message, 1976 rows | **caught** |
+| The backend change is not recorded | the stats' backends and the log line cut from adoption, in the ghostty build the pure Go daemon upgrades to | `TestDaemonUpgradeAcrossBackends`: "the handoff's stats name the emulator <nil> before and <nil> after, want two", "the daemon's log does not say the panes were rebuilt in another emulator" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios TUIOS_E2E_OTHER_BACKEND_BIN=/path/to/tuios-ghostty \
+  go test -count=1 -run '^(TestSelfExecKeepsScrollbackDepth|TestDaemonUpgradeAcrossBackends)$' .
+```
+
+### A kept binary written in place
+
+- `TestDaemonUpgradeRefusesAChangedKeptBinary`: a daemon started from a copy of the binary keeps `tuios.prev` as a hard link to the copy; a line is then appended to the copy in place, with its inode the same. `tuios daemon upgrade` must be refused saying the kept binary has changed, and the daemon's image must not change. It skips when the daemon kept a copy rather than a link, which a write to the path cannot reach.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| A link is checked by its inode alone | `checkPrevBinary` compares `now.file != prev.file` instead of `prev.same(now)` | `TestDaemonUpgradeRefusesAChangedKeptBinary`: "the daemon changed (...) although its kept binary was written to" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestDaemonUpgradeRefusesAChangedKeptBinary$' .
+```
+
+### The test hooks need their variable
+
+- `TestHandoffTestHooksNeedTheirVariable/off`: a daemon started with knob `handoff_hold_ms=5000` and knob `handoff_fail=error` but without knob `handoff` answers `test-handoff` with `unknown_verb`, and `tuios daemon upgrade` to a copy goes through, with no fallback, in under 4 s.
+- `TestHandoffTestHooksNeedTheirVariable/restricted`: with the variable, a connection that called `restrict-connection` is refused `test-handoff` (`forbidden`), and the daemon's image does not change.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| The hooks are on in every daemon | `handoffTestsOn` returns true | `TestHandoffTestHooksNeedTheirVariable/off`: "a daemon without the handoff knob answered test-handoff with <nil>, want unknown_verb", "an upgrade of a daemon without the handoff knob took a test hook", "the upgrade took 5.63s, so the hold ... ran" | **caught** |
+| A restricted connection may call the test verb | `"test-handoff": scopeOpen` added to `verbScopes` | `TestHandoffTestHooksNeedTheirVariable/restricted`: "a restricted connection was not refused test-handoff: <nil>", "a restricted connection's test-handoff replaced the daemon's image" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestHandoffTestHooksNeedTheirVariable$' .
+```
+
+### Who can upgrade the daemon
+
+- `TestDaemonUpgradeFromAPaneNeedsAdmin`: a pane given `read,write` with `set-pane-grants` runs `tuios daemon upgrade --binary <copy>`. It must exit non-zero naming the admin grant, and the daemon's image must not change.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| daemon-upgrade needs no grant | `"daemon-upgrade": scopeOpen` in `verbScopes` | `TestDaemonUpgradeFromAPaneNeedsAdmin`: "a pane without admin upgraded the daemon (...)" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestDaemonUpgradeFromAPaneNeedsAdmin$' .
+```
+
+### State outside the session state, carried or re-armed
+
+`e2e/tui/handoff_carry_test.go` covers what section 7.3 of the spec carries or re-arms beyond the window records. Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff, one build per control.
+
+- `TestSelfExecKeepsFocusReporting`: a `cat -v` pane turns on focus reporting and is handed over with no client attached; a client then attaches to the new image and reports the pane's focus. The program must hear exactly one focus-in.
+- `TestSelfExecPrunesMetadataWithATimeToLive`: a working agent's pane gets a `phase` token with `ttl_ms` 7000, the panes are handed over at once, and a client with the rail on attaches to the new image and draws the token. It must be gone from the rail 9 to 12 s after it was set.
+- `TestSelfExecFadesAFinishedSubagent`: a subagent is started and stopped through the real Claude Code hook in a pane, on a daemon with `TUIOS_SUBAGENT_FADE_SECONDS=4`, and the panes are handed over at once. The pane must still list the finished subagent after the handoff, and list none 6 s after it stopped.
+- `TestSelfExecKeepsAgentActivity`: a turn reported through the real Claude Code hook (a prompt, a tool call, the turn's end) is listed by `agent-activity`, whose recap counts one turn. After the handoff the entries, their numbers and the turn must be the same, and the next entry must be numbered after them.
+- `TestSelfExecKeepsPasteBuffers`: an automatic buffer and a named one with a NUL byte are set before the handoff. After it `list-buffers` must name both with the same versions, `show-buffer keep` must give the same bytes, and the next automatic buffer must not take the first one's name.
+- `TestSelfExecKeepsTheDeliveryQueue`: a message queued for a pane whose agent reports working is listed, waiting, with the same id after the handoff, and typed into the pane once when the agent reports idle to the new image.
+- `TestHandoffHoldsTheDeliveryQueue`: a message is queued for a working agent; in a 3 s hold between the manifest and the exec the agent reports idle and a second `queue-prompt` is sent, on connections opened before the handoff. The first message must be typed once in all, by the new image once the agent reports idle to it, and the second `queue-prompt` must be answered `daemon_upgrading`. Not covered: an entry being typed as the hold starts, carried as stalled; no hook holds the prompt gate open at that point.
+- `TestSelfExecKeepsReplyHistory`: two messages are added to a target's reply history with a presence's nonce; after the handoff a presence made on the new image must read the same two, in the same order.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| Focus reporting starts off in the new image | the `pty.focusReporting = ...FocusReportingEnabled()` line cut from `adoptPTY` | `TestSelfExecKeepsFocusReporting`: "the program heard 2 focus-in reports after one client attached to the new image, want 1" | **caught** |
+| Metadata with a time to live is never pruned | the re-arm of `armAgentMetaPrune` cut from `adoptSession` | `TestSelfExecPrunesMetadataWithATimeToLive`: "the token outlived its 7 s on the rail by 5s after the handoff" | **caught** |
+| The subagent records are not carried | `rec.Subagents = s.handoffSubagentsLocked()` cut from `Session.handoffRecord` | `TestSelfExecFadesAFinishedSubagent`: "6 s after it stopped, past its 4 s fade, the pane still lists [{ID:afade0c2e71d4b5a6 ... State:done ...}]" | **caught** |
+| The subagent prune is not armed again | `sess.armSubagentPrune(pruneDue)` cut from adoption, the records carried | `TestSelfExecFadesAFinishedSubagent`: the same message | **caught** |
+| The activity rings are not carried | `d.activity.restore(...)` cut from adoption | `TestSelfExecKeepsAgentActivity`: "after the handoff agent-activity lists [] (last 0), and before it [...]", "the recap counts 0 turns, and before it 1", "the entries after the handoff do not go on from 7" | **caught** |
+| A ring is carried without its turns | the `e.turns = rec.Turns[i]` line cut from `activityStore.restore` | `TestSelfExecKeepsAgentActivity`: "after the handoff the recap counts 0 turns, and before it 1" | **caught** |
+| The paste buffers are not carried | `d.buffers.Restore(nil, 0)` in adoption | `TestSelfExecKeepsPasteBuffers`: "after the handoff buffer keep has version 0", "show-buffer keep answered ... no_buffer", "the first automatic buffer after the handoff is named buffer0, as the one before it" | **caught** |
+| The automatic name counter is not carried | `d.buffers.Restore(m.Daemon.Buffers, 0)` | `TestSelfExecKeepsPasteBuffers`: "the first automatic buffer after the handoff is named buffer0, as the one before it, buffer0" | **caught** |
+| The queues are not carried | `d.restoreQueue(...)` cut from adoption | `TestSelfExecKeepsTheDeliveryQueue`: "after the handoff list-queued says [], and [q1 waiting] before it", "the queued message was typed 0 times once the agent rested after the handoff"; `TestHandoffHoldsTheDeliveryQueue`: "typed 0 times across the handoff" | **caught** |
+| The queues are not held | `d.queue.hold()` cut from the handoff's prepare | `TestHandoffHoldsTheDeliveryQueue`: "the queued message was typed 2 times across the handoff, want once", "a queue-prompt in the hold was answered <nil>, want daemon_upgrading" | **caught** |
+| The reply history is not restored | `d.replyHistory.restore(...)` cut from adoption | `TestSelfExecKeepsReplyHistory`: "after the handoff the reply history holds [], and [\"rerun with -count=1\" \"and print the flaky one\"] before it" | **caught** |
+
+### Failure paths put back in place
+
+`e2e/tui/handoff_failures_test.go`. Each test checks the daemon carries on as the same image with its counter pane reading and no gap, no keeper left and no zombie child, and a handoff after it going through. Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff, one build per control.
+
+- `TestHandoffExecFailureCarriesOn`: `test-handoff` with `exec_fail` makes the exec return an error with every carried descriptor exposed. A client connected before must have been closed, and hello must report `upgrade_failed` stage `exec` with the clients dropped.
+- `TestHandoffAbandonedWhenNotCommitted`: `test-handoff` with `commit_delay_ms` 7000. A hello made at once waits in the backlog and must be answered by the same image within 6.5 s; hello must report stage `abandoned`; at 8 s the image must still be the same.
+- `TestDaemonUpgradeFallsBackToPreviousBinary/panic`: knob `handoff_fail=panic` panics on the adoption's own goroutine; the daemon must fall back in place to `tuios.prev`, same pid, not recovered by the keeper.
+- `TestDaemonUpgradeNamesAReplacedBinary` and `TestHandoffPutBackAppliesWhatWasHeld` (above) replace the binary in the hold with a script that is not a tuios, so the second preflight fails and the handoff is put back.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| An exec that returns is not put back | `commit` records the failure and unlocks, without `putBack` | `TestHandoffExecFailureCarriesOn`: "call hello: signal: killed" (the 30 s call timed out: accepting stayed paused) | **caught** |
+| A prepared handoff is never abandoned | the commit timer armed for an hour instead of `handoffCommitTimeout` | `TestHandoffAbandonedWhenNotCommitted`: "a call made during the prepared handoff was answered after 7.068s by ..., want the same image within the 5 s", "hello reports the put-back as map[], want stage abandoned", "the commit that came after the abandon execed the new image" | **caught** |
+| A panic in the adoption is not recovered | `adoptGuarded`'s `recover()` made `any(nil)` | `TestDaemonUpgradeFallsBackToPreviousBinary/panic`: "the daemon's pid changed from 63570 to 63626" (the image died, and the keeper restored the panes) | **caught** |
+| A binary replaced since the preflight is execed unchecked | `commit`'s `stillThere` check made `if false` | `TestDaemonUpgradeNamesAReplacedBinary`: "the daemon changed (... PID:64281 ...) then (... PID:64319 ...)"; `TestHandoffPutBackAppliesWhatWasHeld`: "the handoff went through" (the script was execed and exited, and the keeper restored the panes under a new pid) | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^(TestHandoffExecFailureCarriesOn|TestHandoffAbandonedWhenNotCommitted|TestDaemonUpgradeFallsBackToPreviousBinary|TestDaemonUpgradeNamesAReplacedBinary|TestHandoffPutBackAppliesWhatWasHeld)$' .
+```
+
+### A stop while the new image adopts the panes
+
+- `TestKillServerWhileTheNewImageAdopts`: a daemon with knob `handoff_adopt_pause_ms=2500` hands its panes over, and `tuios kill-server` runs 0.7 s later, while the new image adopts them. kill-server must succeed, the daemon's pid must be gone with no daemon or keeper left under the test's folder, and the pane's program must have ended.
+- `TestKillServerWhileTheNewImageAdopts`: a daemon with knob `handoff_adopt_pause_ms=3000` hands its panes over, and `tuios kill-server` runs once the new image's line in `daemon.log` says it paused its adoption. A first form of the test slept 0.7 s instead, and under the load of the ghostty run the signal came before the new image's first line, which is a crash by design. kill-server must succeed, the daemon's pid must be gone with no daemon or keeper left under the test's folder, and the pane's program must have ended.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| Signals are caught only once the image serves | the build before the fix: `handleSignals` started in `serve` alone | `TestKillServerWhileTheNewImageAdopts`: "kill-server failed while the new image adopted the panes: exit status 1" (it waited 10 s), "the daemon stopped on purpose came back: ... daemons [.../handoff/tuios.prev daemon ...]", "the pane's program 71950 outlived kill-server". The `SIGTERM` ended the adopting image, and the keeper restored the panes under its own pid | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestKillServerWhileTheNewImageAdopts$' .
+```
+
+### The keeper when something other than the new image dies
+
+- `TestHandoffSurvivesItsKeeperDying`: the keeper is killed with `SIGKILL` in a 2 s hold between the manifest and the exec. The upgrade must go through with the same daemon pid and every pane's pid, the counter must read on with no gap, and the new image must leave no zombie child and no keeper.
+- `TestKeeperRestoresWhenTheOldImageDiesBeforeTheExec`: the daemon is killed with `SIGKILL` in a 3 s hold after the manifest is written. The daemon must answer from the keeper's pid, say it was recovered, keep every pane's pid, and read the counter on with no gap.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| A released keeper is not reaped | `go reapKeeper(k.pid)` cut from `releaseKeeper` | `TestHandoffSurvivesItsKeeperDying`: "the dead keeper was left behind: zombies [84391 <defunct> <defunct>], keepers []" | **caught** |
+| The keeper stands down at the end of its socket | `RunHandoffKeeper` returns on `n >= 0`, so end of file reads as a release | `TestKeeperRestoresWhenTheOldImageDiesBeforeTheExec`: "the daemon never answered from a new image within 20s: ... The TUIOS daemon is not running, but a stale socket is left over" | **caught** |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^(TestHandoffSurvivesItsKeeperDying|TestKeeperRestoresWhenTheOldImageDiesBeforeTheExec)$' .
+```
+
+### What a live handoff refuses
+
+`e2e/tui/handoff_refusals_test.go`. Each refusal must leave the daemon's image and pid as they were. Windows, which refuses every live upgrade, cannot be driven on macOS or Linux. Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+- `TestDaemonUpgradeRefusesPanesOfOtherMachines`: three daemons linked through the ssh stand-in (`startGlobalFleet`); a window of this machine's session runs on alpha. `tuios daemon upgrade` must be refused here with "1 pane runs on another machine" and the pane named "on alpha", and on alpha naming the pane it runs "here for another machine".
+- `TestDaemonUpgradeRefusesWhileAPopupCaptures`: with a client attached, a `popup` with `wait` and `capture_stdout` runs `sleep 4; echo captured-output`. An upgrade in that span must be refused naming the capture, and the popup's output must arrive.
+- `TestDaemonUpgradeRefusesASecondWhileOneRuns`: a `daemon-upgrade` on a connection opened before a held handoff must be answered `busy`.
+- `TestDaemonUpgradeRefusedOverALink`: `daemon-upgrade` on the daemon's `.link` socket, where a hub's proxy delivers a call from another machine, must be answered `forbidden`.
+- `TestDaemonUpgradeRefusesAnEmbeddedDaemon`: tuios-web started with no daemon runs one inside itself; an upgrade must be refused naming it as running inside another program.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| A pane on another machine is not refused up front | the `remotePaneRefusal` call of `handoffRefusal` made `false &&` | `TestDaemonUpgradeRefusesPanesOfOtherMachines` passes. The upgrade is still refused, by `prepare`'s own check of each carried pane, after accepting has paused and the hooks are held, and since upstream aa3caac4e both checks give the same text, so the test cannot tell which one refused. Run on 2026-11-18 on macOS arm64 | **not caught** (a second guard refuses with the same text) |
+| Hosted panes are not refused | the `hosted > 0` check made `if false` | `TestDaemonUpgradeRefusesPanesOfOtherMachines`: on alpha, "the upgrade was not refused with \"here for another machine\": <nil>", "a refused upgrade changed the daemon" | **caught** |
+| A capturing popup takes no pipe hold | its `d.pipes.hold(...)` replaced by a no-op | `TestDaemonUpgradeRefusesWhileAPopupCaptures`: "the upgrade was not refused ...: <nil>", "a refused upgrade changed the daemon", "the capturing popup's output did not arrive: ... daemon_upgrading" | **caught** |
+| A second upgrade waits rather than refuses | `handoffMu.TryLock` replaced by `Lock` | `TestDaemonUpgradeRefusesASecondWhileOneRuns`: "a second upgrade while one ran was answered ... (daemon_upgrading), want busy" | **caught** |
+| The handler does not refuse a link | `verbDaemonUpgrade`'s `viaLink` check made `if false` | none: the link policy refuses the verb too (`daemon-upgrade` needs `capRelay`) | **not caught** (a second guard) |
+| Neither the handler nor the link policy refuses a link | the same, and `"daemon-upgrade": nil` in `verbCapabilities` | `TestDaemonUpgradeRefusedOverALink`: "daemon-upgrade over a link was answered <nil>, want forbidden", "daemon-upgrade over a link replaced the daemon's image" | **caught** |
+| An embedded daemon is not refused | the `handoffArgs == nil` check cut, in the tuios-web build (`TUIOS_E2E_WEB_BIN`) | `TestDaemonUpgradeRefusesAnEmbeddedDaemon`: "the upgrade was not refused with \"runs inside another program\"". The upgrade is still refused, by the missing `tuios.prev` an embedded daemon never keeps; only its text differs | **caught** (a second guard refuses too) |
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
+  go test -count=1 -run '^(TestDaemonUpgradeRefusesPanesOfOtherMachines|TestDaemonUpgradeRefusesWhileAPopupCaptures|TestDaemonUpgradeRefusesASecondWhileOneRuns|TestDaemonUpgradeRefusedOverALink|TestDaemonUpgradeRefusesAnEmbeddedDaemon)$' .
 ```
 
 ## Deleting a worktree from the close-confirmation dialog

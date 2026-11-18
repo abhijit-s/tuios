@@ -36,8 +36,11 @@ type adoptFallback struct {
 	mu         sync.Mutex
 	state      int // 0 armed, 1 disarmed, 2 falling back
 	manifestFD int
-	path       string
-	fds        []int
+	// stopped says the daemon was asked to stop during the adoption, when
+	// no fallback runs: a stop ends the panes.
+	stopped func() bool
+	path    string
+	fds     []int
 	// held keeps every wrapper around an inherited descriptor reachable: an
 	// os.File that is collected closes its descriptor, and the fallback
 	// needs every one of them.
@@ -117,6 +120,10 @@ func (f *adoptFallback) reexec(why error) bool {
 	f.state = 2
 	path, fds := f.path, f.fds
 	f.mu.Unlock()
+	if f.stopped != nil && f.stopped() {
+		LogError("Live upgrade: no fallback, the daemon was asked to stop while it adopted the panes (%v). They end with this process", why)
+		return true
+	}
 	if path == "" {
 		LogError("Live upgrade: no fallback, the manifest names no binary to fall back to (%v). The panes end with this process", why)
 		return true
@@ -161,7 +168,7 @@ func adoptWatchdogTimeout() time.Duration {
 
 // handoffTestFailure fails an adoption on purpose when a test asks, in the
 // image a handoff execs but never in its fallback: the handoff_fail knob is
-// error, hang or panic.
+// error, hang or panic. apply-panic is handoffTestApplyPanic's.
 func handoffTestFailure() error {
 	if !handoffTestOn() || os.Getenv(handoffFallbackEnv) != "" {
 		return nil
@@ -175,6 +182,18 @@ func handoffTestFailure() error {
 		panic("adoption panicked on purpose (handoff_fail=panic)")
 	}
 	return nil
+}
+
+// handoffTestApplyPanic panics on a worker that rebuilds a pane's emulator
+// when a test asks, with handoff_fail=apply-panic, in the image a
+// handoff execs but never in its fallback.
+func handoffTestApplyPanic() {
+	if !handoffTestOn() || os.Getenv(handoffFallbackEnv) != "" {
+		return
+	}
+	if testknob.String("handoff_fail") == "apply-panic" {
+		panic("rebuilding a pane panicked on purpose (handoff_fail=apply-panic)")
+	}
 }
 
 // How this image was started, read before adoption clears the variables

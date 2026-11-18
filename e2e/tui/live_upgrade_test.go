@@ -2,6 +2,7 @@ package tuie2e
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -408,8 +409,11 @@ func TestDaemonUpgradeRefusesAndChangesNothing(t *testing.T) {
 // TestDaemonUpgradeFallsBackToPreviousBinary makes the new image fail to
 // adopt the panes, on purpose, and checks the daemon comes back on the binary
 // it ran before, from the copy it kept at start, with every pane's process
-// and the same pid. The failure is an error, and in the second case a hang
-// that only the watchdog ends.
+// and the same pid. The failure is an error; a hang that only the watchdog
+// ends; and a panic on a worker that rebuilds a pane's emulator, outside the
+// goroutine that recovers the adoption's own panics, which must take the
+// same fallback and not end the image for the keeper to recover; and a panic
+// on the adoption's own goroutine, which its recover turns into the fallback.
 func TestDaemonUpgradeFallsBackToPreviousBinary(t *testing.T) {
 	requireReal(t, "runs an older tuios binary")
 	for _, tc := range []struct {
@@ -418,6 +422,8 @@ func TestDaemonUpgradeFallsBackToPreviousBinary(t *testing.T) {
 	}{
 		{"error", []string{knob("handoff_fail=error")}},
 		{"hang", []string{knob("handoff_fail=hang", "handoff_watchdog_ms=1500")}},
+		{"apply-panic", []string{knob("handoff_fail=apply-panic")}},
+		{"panic", []string{knob("handoff_fail=panic")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -458,6 +464,9 @@ func TestDaemonUpgradeFallsBackToPreviousBinary(t *testing.T) {
 			}
 			if fb, _ := stats["fallback"].(bool); !fb {
 				t.Errorf("ASSERTION: the image does not say it is the fallback: %v", stats)
+			}
+			if rec, _ := stats["recovered"].(bool); rec {
+				t.Errorf("ASSERTION: the keeper recovered the daemon, so the new image died instead of falling back: %v", stats)
 			}
 			for id, pid := range before {
 				if afterPIDs[id] != pid {
@@ -607,6 +616,82 @@ func TestDaemonUpgradeRefusesWhileVerifyFanRuns(t *testing.T) {
 	if !strings.Contains(result, "2 of 2 passed") {
 		t.Errorf("ASSERTION: the fan check's result did not arrive as passed:\n%s", result)
 	}
+}
+
+// TestDaemonUpgradeRefusesWhileAFanCheckStarts asks for an upgrade while a
+// fan check's window has started and the check is not yet recorded, which
+// the handoff_verify_pause_ms knob holds open for three seconds. The pipe
+// the check reports on is already open there, so the upgrade must be refused
+// as it is once the check runs, and the check's result must still arrive.
+func TestDaemonUpgradeRefusesWhileAFanCheckStarts(t *testing.T) {
+	setKnobs(t, "handoff=1", "handoff_verify_pause_ms=3000")
+	base, repo := fanFixture(t)
+	if out, err := tuiosCLI(t, base, "new", "plain", "--detach"); err != nil {
+		t.Fatalf("start the daemon: %v: %s", err, out)
+	}
+	if out, err := tuiosCLI(t, base, "fan", "2", "--agent", "claude", "--repo", repo, "--name", "try/up", "Do the thing."); err != nil {
+		t.Fatalf("fan: %v: %s", err, out)
+	}
+	verify := make(chan string, 1)
+	go func() {
+		out, err := handoffCLI(t, base, 60*time.Second, "fan", "verify", "repo-try-up", "--", "sh", "-c", "sleep 1")
+		verify <- out + errString(err)
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for !hasWindowNamed(t, base, "repo-try-up", "verify") {
+		if time.Now().After(deadline) {
+			t.Fatal("the fan check's window never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	compare, _ := tuiosCLI(t, base, "fan", "compare", "repo-try-up", "--json", "--no-changes")
+	img := helloImage(t, base)
+	_, err := callVerb(t, base, "test-handoff", map[string]any{})
+	var result string
+	select {
+	case result = <-verify:
+	case <-time.After(60 * time.Second):
+		t.Fatal("fan verify never returned")
+	}
+	after := helloImage(t, base)
+
+	writeHandoffArtifact(t, map[string]any{"refusal": errString(err), "verify": result,
+		"compare_in_the_pause": compare, "instance_kept": after.Instance == img.Instance})
+	if strings.Contains(compare, `"running"`) {
+		t.Fatalf("the check was recorded before the upgrade was asked for, so this is not the span between its start and its record:\n%s", compare)
+	}
+	if err == nil || !strings.Contains(err.Error(), "fan check") {
+		t.Errorf("ASSERTION: the upgrade was not refused while a fan check started: %v", err)
+	}
+	if after.Instance != img.Instance {
+		t.Errorf("ASSERTION: the daemon's image changed although the upgrade was refused")
+	}
+	if !strings.Contains(result, "2 of 2 passed") {
+		t.Errorf("ASSERTION: the fan check's result did not arrive as passed:\n%s", result)
+	}
+}
+
+// hasWindowNamed reports whether session has a window of that name.
+func hasWindowNamed(t *testing.T, base, session, name string) bool {
+	t.Helper()
+	out, err := tuiosOut(base, "list-windows", "-s", session, "--json")
+	if err != nil {
+		return false
+	}
+	var list struct {
+		Windows []struct {
+			Name string `json:"custom_name"`
+		} `json:"windows"`
+	}
+	if json.Unmarshal([]byte(out), &list) != nil {
+		return false
+	}
+	for _, w := range list.Windows {
+		if w.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // TestDaemonUpgradeMeasuresABusyDaemon measures an upgrade of a busy daemon:
@@ -1473,5 +1558,130 @@ func TestDaemonUpgradeFallsBackAfterInstallerReplacesBinary(t *testing.T) {
 	}
 	if i := firstGap(ticks); i >= 0 {
 		t.Errorf("ASSERTION: the counter jumps from %d to %d", ticks[i-1], ticks[i])
+	}
+}
+
+// keptBinary is the binary the daemon under base kept for a fallback, and
+// whether it is the file the test runs (a hard link) or a copy of it.
+func keptBinary(t *testing.T, base string) (path, keptAs string) {
+	t.Helper()
+	_ = filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() == "tuios.prev" {
+			path = p
+		}
+		return nil
+	})
+	if path == "" {
+		return "", "none"
+	}
+	bin, err1 := os.Stat(tuiosBin)
+	kept, err2 := os.Stat(path)
+	if err1 == nil && err2 == nil && os.SameFile(bin, kept) {
+		return path, "link"
+	}
+	return path, "copy"
+}
+
+// TestDaemonUpgradeRightAfterAnUpgrade asks for a second upgrade the moment
+// the first new image answers. An image keeps its own binary, for a later
+// upgrade to fall back to, only once it serves and its keeper has stood down.
+// Where the binary and the daemon's state are on different file systems that
+// is a copy of some 45 MB, and an upgrade asked for while it ran was refused
+// with "this daemon kept no copy of its binary". It must wait for the copy
+// and go through.
+//
+// The span is only wide enough to hit where the binary is copied: the
+// artifact says which it was ("kept_as"). On Linux, with the test binary on
+// another file system than the temporary folder, it is a copy.
+func TestDaemonUpgradeRightAfterAnUpgrade(t *testing.T) {
+	base := t.TempDir()
+	startHandoffDaemon(t, base)
+	const sess = "e2e-twice"
+	win := newCommandWindow(t, base, sess, "sleeper", false, "sh", "-c", "echo pid-$$; exec sleep 600")
+	waitHandoffPane(t, base, sess, win, regexp.MustCompile(`^pid-\d+`), 10*time.Second)
+	before := panePIDs(t, base, sess)
+	img := helloImage(t, base)
+
+	_ = mustCall(t, base, "test-handoff", map[string]any{})
+	first := awaitNewImage(t, base, img, 20*time.Second)
+	_, secondErr := callVerb(t, base, "test-handoff", map[string]any{})
+	second := first
+	if secondErr == nil {
+		second = awaitNewImage(t, base, first, 20*time.Second)
+	}
+	kept, keptAs := keptBinary(t, base)
+	afterPIDs := panePIDs(t, base, sess)
+
+	writeHandoffArtifact(t, map[string]any{
+		"os": runtime.GOOS, "pid": img.PID, "pid_after": second.PID,
+		"images":       []string{img.Instance, first.Instance, second.Instance},
+		"second_error": errString(secondErr), "kept": kept, "kept_as": keptAs,
+		"panes_before": before, "panes_after": afterPIDs,
+	})
+	if secondErr != nil {
+		t.Fatalf("ASSERTION: an upgrade asked for as the first new image answered was refused (binary kept as %s): %v", keptAs, secondErr)
+	}
+	if second.PID != img.PID {
+		t.Errorf("ASSERTION: the daemon's pid changed from %d to %d", img.PID, second.PID)
+	}
+	for id, pid := range before {
+		if afterPIDs[id] != pid {
+			t.Errorf("ASSERTION: window %s had pid %d, and %d after two upgrades", id, pid, afterPIDs[id])
+		}
+	}
+}
+
+// TestDaemonUpgradeRefusesAChangedKeptBinary starts a daemon from a copy of
+// the binary, so the daemon keeps tuios.prev as a hard link to the copy's
+// inode, and then writes to the copy in place: a few bytes appended, as a cp
+// onto the path or an editor would change it, with the inode the same. The
+// file a fallback would exec is no longer the binary the daemon runs, so an
+// upgrade must be refused, naming the kept copy as changed, with nothing
+// changed.
+//
+// The bytes are appended rather than written over the code: the daemon runs
+// from that inode, and on macOS a page of a running binary that no longer
+// matches its signature gets the process killed.
+func TestDaemonUpgradeRefusesAChangedKeptBinary(t *testing.T) {
+	base := t.TempDir()
+	first := copyTuios(t)
+	killDaemon(t, base)
+	if out, err := tuiosCLIBinEnv(t, first, base, handoffTestEnv(), "start-server"); err != nil {
+		t.Fatalf("start-server: %v\n%s", err, out)
+	}
+	const sess = "e2e-prev-changed"
+	win := newCommandWindow(t, base, sess, "a", false, "sh", "-c", "echo pid-$$; exec sleep 600")
+	waitHandoffPane(t, base, sess, win, regexp.MustCompile(`^pid-\d+`), 10*time.Second)
+	kept, _ := keptBinary(t, base)
+	keptInfo, err1 := os.Stat(kept)
+	firstInfo, err2 := os.Stat(first)
+	if err1 != nil || err2 != nil || !os.SameFile(keptInfo, firstInfo) {
+		t.Skipf("the daemon kept %s as a copy, not a link to %s, so a write in place cannot reach it", kept, first)
+	}
+	img := helloImage(t, base)
+
+	f, err := os.OpenFile(first, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ETXTBSY) {
+			t.Skipf("this system refuses a write to a running binary (%v), so the in-place change this test models cannot happen here", err)
+		}
+		t.Fatal(err)
+	}
+	_, err = f.Write([]byte("\nnot part of the binary\n"))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, out, upErr := daemonUpgrade(t, base, tuiosBin)
+	after := helloImage(t, base)
+
+	writeHandoffArtifact(t, map[string]any{"kept": kept, "outcome": res, "output": out, "error": errString(upErr), "before": img, "after": after})
+	if after.PID != img.PID || after.Instance != img.Instance {
+		t.Fatalf("ASSERTION: the daemon changed (%+v then %+v) although its kept binary was written to", img, after)
+	}
+	if upErr == nil || !strings.Contains(out, "has changed") {
+		t.Errorf("ASSERTION: the upgrade was not refused naming the kept binary as changed: %v\n%s", upErr, out)
 	}
 }
