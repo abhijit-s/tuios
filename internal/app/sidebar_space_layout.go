@@ -80,6 +80,7 @@ func (m *OS) sidebarCurrentSpace(local []sessiontree.Node) string {
 // sidebarLayoutRows is one machine's sessions as the sessions section lists
 // them under the layout in force, before folded groups are taken out.
 func (m *OS) sidebarLayoutRows(local []sessiontree.Node) []sessiontree.Node {
+	group := m.sidebarRepoGrouping()
 	switch m.sidebarSpacesMode() {
 	case config.SidebarSpacesSplit:
 		current := m.sidebarCurrentSpace(local)
@@ -89,15 +90,15 @@ func (m *OS) sidebarLayoutRows(local []sessiontree.Node) []sessiontree.Node {
 				members = append(members, unspaced(n))
 			}
 		}
-		return sessiontree.GroupByRepo(members)
+		return group(members)
 	case config.SidebarSpacesOff:
 		flat := make([]sessiontree.Node, len(local))
 		for i, n := range local {
 			flat[i] = unspaced(n)
 		}
-		return sessiontree.GroupByRepo(flat)
+		return group(flat)
 	default:
-		return sessiontree.GroupBySpace(local, sessiontree.GroupByRepo)
+		return sessiontree.GroupBySpace(local, group)
 	}
 }
 

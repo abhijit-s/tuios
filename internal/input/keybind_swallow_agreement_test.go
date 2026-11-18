@@ -70,7 +70,7 @@ func TestSwallowSetMatchesTheInputPath(t *testing.T) {
 			kb.WindowManagement["close_window"] = []string{"alt+q"}
 			kb.Workspaces["next_workspace"] = []string{"ctrl+alt+l"}
 		})
-		router, _ := handleTerminalModeBinds(tc.msg, fresh)
+		router := handleTerminalModeBinds(tc.msg, fresh)
 		if got := swallowed[config.CanonicalKey(tc.key)]; got != router {
 			t.Errorf("key %q: the report says the pane loses it (%v), the router says (%v)",
 				tc.key, got, router)

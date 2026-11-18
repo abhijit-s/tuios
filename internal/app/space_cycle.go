@@ -1,12 +1,12 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/Gaurav-Gosain/tuios/internal/jsonx"
 	"github.com/Gaurav-Gosain/tuios/internal/session"
 	"github.com/Gaurav-Gosain/tuios/internal/sessiontree"
 )
@@ -66,7 +66,7 @@ func (m *OS) switchToSpaceCmd(space string) tea.Cmd {
 		var res struct {
 			Session string `json:"session"`
 		}
-		if err := json.Unmarshal(raw, &res); err != nil || res.Session == "" {
+		if err := jsonx.Unmarshal(raw, &res); err != nil || res.Session == "" {
 			done.err = errors.New("pick-space answered with no session")
 			return done
 		}
@@ -157,7 +157,7 @@ func (m *OS) CycleSessionInSpace(delta int) {
 		m.ShowNotification("No spaces", "info", m.Settings.NotificationDuration)
 		return
 	}
-	target := neighbourSession(sessionsInSpace(sessions, space), delta)
+	target := railNeighbourIn(sessionsInSpace(sessions, space), delta)
 	if target == "" {
 		where := "outside a space"
 		if space != "" {
