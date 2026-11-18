@@ -161,7 +161,7 @@ func adoptWatchdogTimeout() time.Duration {
 
 // handoffTestFailure fails an adoption on purpose when a test asks, in the
 // image a handoff execs but never in its fallback: the handoff_fail knob is
-// error, hang or panic.
+// error, hang or panic. apply-panic is handoffTestApplyPanic's.
 func handoffTestFailure() error {
 	if !handoffTestOn() || os.Getenv(handoffFallbackEnv) != "" {
 		return nil
@@ -175,6 +175,18 @@ func handoffTestFailure() error {
 		panic("adoption panicked on purpose (handoff_fail=panic)")
 	}
 	return nil
+}
+
+// handoffTestApplyPanic panics on a worker that rebuilds a pane's emulator
+// when a test asks, with handoff_fail=apply-panic, in the image a
+// handoff execs but never in its fallback.
+func handoffTestApplyPanic() {
+	if !handoffTestOn() || os.Getenv(handoffFallbackEnv) != "" {
+		return
+	}
+	if testknob.String("handoff_fail") == "apply-panic" {
+		panic("rebuilding a pane panicked on purpose (handoff_fail=apply-panic)")
+	}
 }
 
 // How this image was started, read before adoption clears the variables
