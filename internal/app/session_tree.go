@@ -209,6 +209,7 @@ func (m *OS) foreignSessionInput(client *session.TUIClient, name string) session
 		Worktree:         m.worktreeRef(client.SessionWorktree(name)),
 		Space:            client.SessionSpace(name),
 		Note:             client.SessionNote(name),
+		Attached:         client.SessionAttached(name),
 		Windows:          windows,
 	}
 }

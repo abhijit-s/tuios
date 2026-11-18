@@ -401,6 +401,7 @@ func validateAppearance(cfg *UserConfig, result *ValidationResult) {
 		})
 	}
 	validateSidebarSubagents(cfg.Appearance.Sidebar, result)
+	checkEnum("sidebar.spaces", cfg.Appearance.Sidebar.Spaces, SidebarSpacesValues)
 	if cfg.Appearance.Sidebar.Workspaces != "" {
 		result.Warnings = append(result.Warnings, ValidationError{
 			Field:   "appearance.sidebar.workspaces",

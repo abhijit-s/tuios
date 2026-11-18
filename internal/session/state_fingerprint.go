@@ -51,6 +51,7 @@ func StateFingerprint(s *SessionState) uint64 {
 	str(s.Accent)
 	str(s.Note)
 	flag(s.Restored)
+	str(s.Space)
 	str(s.FocusedWindowID)
 	num(s.CurrentWorkspace)
 	f64(s.MasterRatio)

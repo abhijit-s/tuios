@@ -100,15 +100,18 @@ var sidebarSectionFloors = [sidebarSectionCount]int{
 	// Three, so a program is never squeezed below a line of output with a
 	// line above and below it while another section grows.
 	sidebarSectionPane: 3,
+	// Two, so the current space and one other stay on screen.
+	sidebarSectionSpaces: 2,
 }
 
-// The parsed layout, cached against the string it came from. The rail parses it
-// on every frame it rebuilds, and a split plus an Atoi per frame is a cost the
-// render cache exists to avoid paying; the mutex is here because tests render
-// rails in parallel.
+// The parsed layout, cached against the string it came from and whether the
+// spaces section rides on it. The rail parses it on every frame it rebuilds,
+// and a split plus an Atoi per frame is a cost the render cache exists to avoid
+// paying; the mutex is here because tests render rails in parallel.
 var (
 	layoutMu     sync.Mutex
 	layoutSource string
+	layoutSpaces bool
 	layoutParsed []sidebarSectionPlan
 	layoutOpen   []sidebarSectionPlan
 	layoutHas    [sidebarSectionCount]bool
@@ -118,7 +121,7 @@ var (
 // sidebarLayoutPlans is the rail's layout, in the order the sections are
 // stacked from the top.
 func sidebarLayoutPlans(s *config.Settings) []sidebarSectionPlan {
-	plans, _ := sidebarLayoutFor(s.SidebarSections)
+	plans, _ := sidebarLayoutFor(s.SidebarSections, sidebarLayoutSpaces(s))
 	return plans
 }
 
@@ -128,7 +131,7 @@ func sidebarLayoutPlans(s *config.Settings) []sidebarSectionPlan {
 // string stays as written, so the section is shut again on the next attach.
 func (m *OS) sidebarPlans() []sidebarSectionPlan {
 	if m.filesView.Show > 0 {
-		_, open, _ := sidebarLayoutEntry(m.Settings.SidebarSections)
+		_, open, _ := sidebarLayoutEntry(m.Settings.SidebarSections, sidebarLayoutSpaces(&m.Settings))
 		return open
 	}
 	return sidebarLayoutPlans(&m.Settings)
@@ -164,8 +167,23 @@ func sidebarPlansWithFiles(plans []sidebarSectionPlan) []sidebarSectionPlan {
 
 // sidebarLayoutHas reports whether the layout names a section at all.
 func sidebarLayoutHas(section sidebarSection, s *config.Settings) bool {
-	_, has := sidebarLayoutFor(s.SidebarSections)
+	_, has := sidebarLayoutFor(s.SidebarSections, sidebarLayoutSpaces(s))
 	return has[section]
+}
+
+// sidebarLayoutSpaces reports whether the layout carries the spaces section,
+// which the split space layout puts directly above the sessions section.
+//
+// It is added here, to the parsed plan, rather than being a name in
+// appearance.sidebar.sections, so one setting picks the layout and nobody
+// edits their section list to get it or to be rid of it. It follows the
+// sessions section wherever a person put that, and a layout without sessions
+// has no spaces section either, since the section only picks what sessions
+// lists. It carries a share, never a flexible claim: a section with no rows
+// and a share takes no lines and changes nobody else's, so a rail with no
+// session in a space lays out exactly as a rail without the entry.
+func sidebarLayoutSpaces(s *config.Settings) bool {
+	return s.SidebarSpaces == config.SidebarSpacesSplit
 }
 
 // sidebarLayoutPins reports whether the rail pins its last section to the
@@ -180,8 +198,18 @@ func sidebarLayoutHas(section sidebarSection, s *config.Settings) bool {
 // and nothing about the bottom of the rail, and taking the agents block off its
 // bottom edge because a gap was asked for higher up would be a surprise nobody
 // typed.
+//
+// The spaces section does not count towards the two entries pinning needs. It
+// rides on the sessions section rather than being one the person laid out, so
+// a layout of sessions alone stays unpinned with it, as it is without it.
 func sidebarLayoutPins(plans []sidebarSectionPlan) bool {
-	return len(plans) > 1 && !plans[len(plans)-1].Spacer
+	n := 0
+	for _, p := range plans {
+		if p.Spacer || p.Section != sidebarSectionSpaces {
+			n++
+		}
+	}
+	return n > 1 && !plans[len(plans)-1].Spacer
 }
 
 // sidebarLayoutStacksAbove reports whether the layout stacks section above
@@ -201,17 +229,18 @@ func sidebarLayoutStacksAbove(plans []sidebarSectionPlan, above, below sidebarSe
 	return false
 }
 
-func sidebarLayoutFor(source string) ([]sidebarSectionPlan, [sidebarSectionCount]bool) {
-	plans, _, has := sidebarLayoutEntry(source)
+func sidebarLayoutFor(source string, spaces bool) ([]sidebarSectionPlan, [sidebarSectionCount]bool) {
+	plans, _, has := sidebarLayoutEntry(source, spaces)
 	return plans, has
 }
 
 // sidebarLayoutEntry is a layout's plans, its plans with the files section in
-// them, and which sections it names.
-func sidebarLayoutEntry(source string) ([]sidebarSectionPlan, []sidebarSectionPlan, [sidebarSectionCount]bool) {
+// them, and which sections it names. spaces puts the spaces section above the
+// sessions section. See sidebarLayoutSpaces.
+func sidebarLayoutEntry(source string, spaces bool) ([]sidebarSectionPlan, []sidebarSectionPlan, [sidebarSectionCount]bool) {
 	layoutMu.Lock()
 	defer layoutMu.Unlock()
-	if !layoutValid || layoutSource != source {
+	if !layoutValid || layoutSource != source || layoutSpaces != spaces {
 		var has [sidebarSectionCount]bool
 		entries := config.ParseSidebarSections(source)
 		plans := make([]sidebarSectionPlan, 0, len(entries))
@@ -226,6 +255,10 @@ func sidebarLayoutEntry(source string) ([]sidebarSectionPlan, []sidebarSectionPl
 			if !ok {
 				continue
 			}
+			if section == sidebarSectionSessions && spaces && !has[sidebarSectionSpaces] {
+				has[sidebarSectionSpaces] = true
+				plans = append(plans, sidebarSectionPlan{Section: sidebarSectionSpaces, Share: sidebarSpacesShare})
+			}
 			has[section] = true
 			plans = append(plans, sidebarSectionPlan{Section: section, Share: e.Share})
 		}
@@ -233,7 +266,7 @@ func sidebarLayoutEntry(source string) ([]sidebarSectionPlan, []sidebarSectionPl
 		if !has[sidebarSectionFiles] {
 			open = sidebarPlansWithFiles(plans)
 		}
-		layoutSource, layoutParsed, layoutOpen, layoutHas, layoutValid = source, plans, open, has, true
+		layoutSource, layoutSpaces, layoutParsed, layoutOpen, layoutHas, layoutValid = source, spaces, plans, open, has, true
 	}
 	return layoutParsed, layoutOpen, layoutHas
 }

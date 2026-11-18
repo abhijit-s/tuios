@@ -3515,6 +3515,27 @@ func (s *Session) RestoreNotes(sessionNote string, windowNotes map[string]string
 	})
 }
 
+// Space is the space the session is filed under, "" for none. A global
+// session is in none: it is drawn above the machines and never inside a space
+// (sessiontree.GroupBySpace), so it counts with the sessions in no space
+// everywhere a space is listed, picked or killed. set-session-space refuses to
+// file one, and a state that holds both anyway, such as one an older daemon
+// wrote, is read as in none.
+func (s *Session) Space() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state.EffectiveSpace()
+}
+
+// EffectiveSpace is the space a session with this state is in: its Space,
+// except that a global session is in none. See Session.Space.
+func (st *SessionState) EffectiveSpace() string {
+	if st.Global {
+		return ""
+	}
+	return st.Space
+}
+
 // SetSpace files the session under the named space, propagated and persisted
 // exactly as SetDisplayName is. An empty space takes it out of any.
 func (s *Session) SetSpace(space string) error {
@@ -4237,7 +4258,8 @@ func (s *Session) Info() SessionInfo {
 	windows := s.windowSummaries()
 
 	s.stateMu.RLock()
-	displayName, accent, space, rank := s.state.DisplayName, s.state.Accent, s.state.Space, s.state.Rank
+	displayName, accent, rank := s.state.DisplayName, s.state.Accent, s.state.Rank
+	space := s.state.EffectiveSpace()
 	note := s.state.Note
 	currentWorkspace := s.state.CurrentWorkspace
 	restored := s.state.Restored

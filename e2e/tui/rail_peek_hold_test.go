@@ -16,7 +16,8 @@ import (
 // panes into the terminals section without changing its height. A peeked
 // session with fewer panes than the attached one is padded with blank lines,
 // one with more ends in the rail's "+N" row, and no row below the terminals
-// section moves while the pointer sweeps the session rows.
+// section moves while the pointer sweeps the session rows, in either the plain
+// or the split space layout.
 //
 // A peek that resized the section moved the hovered row out from under the
 // pointer, which peeked another session and resized the section again, so the
@@ -36,6 +37,8 @@ import (
 //     resting frame after every single hover, not once at the end.
 //   - the longer peek's extra panes silently dropped: the section must end in
 //     the "+N" row naming exactly the panes it could not show.
+//   - the split layout's spaces section moving while the sessions rows hold:
+//     its header and rows are compared as well.
 //
 // The rail at rest, after every hover and after the pointer leaves is saved
 // under artifactDir.
@@ -43,27 +46,48 @@ import (
 // NEGATIVE CONTROLS (e2e/tui/NEGATIVE_CONTROLS.md, "Rail peek holds the
 // terminals height").
 func TestRailPeekHoldsTheTerminalsHeight(t *testing.T) {
+	for _, mode := range []string{"off", "split"} {
+		t.Run(mode, func(t *testing.T) { railPeekHold(t, mode) })
+	}
+}
+
+// railPeekSections is the reporter's section order: terminals above sessions.
+const railPeekSections = "sections = 'terminals,spacer:5,agents,spacer:5,sessions,spacer:5,git,files'\n"
+
+// railPeekSessions are the fixture's sessions and their pane counts. The
+// attached one sits between the other two, so one peek is shorter than the
+// held section and one is longer.
+var railPeekSessions = []struct {
+	name  string
+	panes int
+}{
+	{"pk-main", 3}, {"pk-few", 1}, {"pk-many", 6},
+}
+
+func railPeekHold(t *testing.T, mode string) {
 	base := t.TempDir()
 	dir := artifactDir(t)
-	writeConfig(t, base, "[appearance.sidebar]\nenabled = true\nwidth = 28\nposition = 'left'\n"+
-		"sections = 'terminals,spacer:5,agents,spacer:5,sessions,spacer:5,git,files'\n")
+	writeConfig(t, base, spaceLayoutRail(mode)+railPeekSections)
 	killDaemon(t, base)
-	// The attached session sits between the other two, so one peek is shorter
-	// than the held section and one is longer.
-	sessions := []struct {
-		name  string
-		panes int
-	}{
-		{"pk-main", 3}, {"pk-few", 1}, {"pk-many", 6},
-	}
-	for _, s := range sessions {
-		if out, err := tuiosCLI(t, base, "new", s.name, "--detach"); err != nil {
+	for _, s := range railPeekSessions {
+		args := []string{"new", s.name, "--detach"}
+		if mode == "split" {
+			args = append(args, "--space", "work")
+		}
+		if out, err := tuiosCLI(t, base, args...); err != nil {
 			t.Fatalf("create %s: %v: %s", s.name, err, out)
 		}
 		for range s.panes - 1 {
 			if out, err := tuiosCLI(t, base, "new-window", "-s", s.name, "--no-focus"); err != nil {
 				t.Fatalf("open a window in %s: %v: %s", s.name, err, out)
 			}
+		}
+	}
+	// A loose session in split mode gives the spaces section a second row,
+	// so a moved section shows as a moved row rather than a moved header only.
+	if mode == "split" {
+		if out, err := tuiosCLI(t, base, "new", "pk-loose", "--detach"); err != nil {
+			t.Fatalf("create pk-loose: %v: %s", err, out)
 		}
 	}
 
@@ -73,21 +97,15 @@ func TestRailPeekHoldsTheTerminalsHeight(t *testing.T) {
 	}
 	clientShows(t, base, "pk-main")
 
-	if err := term.WaitFor(func(s tuitest.Screen) bool {
-		for _, n := range []string{"terminals", "sessions", "pk-main", "pk-few", "pk-many"} {
-			if railRowOf(s, n) < 0 {
-				return false
-			}
-		}
-		return true
-	}, uiTimeout); err != nil {
-		t.Fatalf("the rail never drew its sections and sessions: %v\n%s", err, term.Snapshot())
+	needles := []string{"terminals", "sessions", "pk-main", "pk-few", "pk-many"}
+	if mode == "split" {
+		needles = append(needles, "spaces")
 	}
-	_ = term.WaitStable(2 * time.Second)
-	rest := term.Screen()
+	rest := waitSpaceRail(t, term, "the resting rail", needles...)
 	saveArtifact(t, term, dir, "rest")
 
-	// What must hold still: every session row and every header.
+	// What must hold still: every session row, every header below the
+	// terminals section, and in split mode the spaces section's rows.
 	type mark struct {
 		what string
 		row  int
@@ -96,11 +114,16 @@ func TestRailPeekHoldsTheTerminalsHeight(t *testing.T) {
 		var out []mark
 		// Below the sessions header: a peek names its session on the
 		// terminals header too, which is above it.
-		for _, s2 := range sessions {
+		for _, s2 := range railPeekSessions {
 			out = append(out, mark{s2.name, railRowAfter(s, s2.name, peekHeaderRow(s, "sessions"))})
 		}
-		for _, h := range []string{"terminals", "sessions", "git", "files"} {
+		for _, h := range []string{"terminals", "sessions", "spaces", "git", "files"} {
 			out = append(out, mark{h + " header", peekHeaderRow(s, h)})
+		}
+		if mode == "split" {
+			for i, text := range spaceRowsListed(s) {
+				out = append(out, mark{"spaces row " + strconv.Itoa(i) + " " + text, peekHeaderRow(s, "spaces") + 1 + i})
+			}
 		}
 		return out
 	}
@@ -114,8 +137,8 @@ func TestRailPeekHoldsTheTerminalsHeight(t *testing.T) {
 		}
 	}
 	termHdr := peekHeaderRow(rest, "terminals")
-	// The held height: the lines under the terminals header, which at rest
-	// are the attached session's three panes.
+	// The held height: the lines between the terminals header and the next
+	// thing drawn, which at rest are the attached session's three panes.
 	held := 3
 	for r := termHdr + 1; r <= termHdr+held; r++ {
 		if peekRowText(rest, r) == "" {
@@ -142,8 +165,8 @@ func TestRailPeekHoldsTheTerminalsHeight(t *testing.T) {
 		got := snapshot(s)
 		for i := range want {
 			if got[i] != want[i] {
-				t.Fatalf("ASSERTION: hovering %s moved %s from row %d to row %d\n%s",
-					name, want[i].what, want[i].row, got[i].row, term.Snapshot())
+				t.Fatalf("ASSERTION: hovering %s moved %s from row %d to row %d (%s)\n%s",
+					name, want[i].what, want[i].row, got[i].row, got[i].what, term.Snapshot())
 			}
 		}
 		switch name {

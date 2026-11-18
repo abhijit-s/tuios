@@ -210,7 +210,7 @@ leaves undone. Name the host when the work ran on another machine.
 
 Panes and state:
 
-- `panes`: sessions, splits, exit codes, waits, layouts
+- `panes`: sessions, spaces, splits, exit codes, waits, layouts
 - `state`: report your state to the person and to other agents
 - `events`: the verbs, the socket, watching many things at once
 - `stream`: stream one pane, the person's presence

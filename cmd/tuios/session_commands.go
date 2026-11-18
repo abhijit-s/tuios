@@ -850,7 +850,12 @@ func runListSessions(jsonOutput bool) error {
 		} else if t := lsAgentTitle(s); t != "" {
 			name = fmt.Sprintf("%s (%s)", s.Name, ansi.Truncate(t, lsAgentTitleCells, "..."))
 		}
-		rowsBySpace[s.Space] = append(rowsBySpace[s.Space], []string{
+		// A global session is in no space, whatever an older daemon sends.
+		space := s.Space
+		if s.Global {
+			space = ""
+		}
+		rowsBySpace[space] = append(rowsBySpace[space], []string{
 			name,
 			fmt.Sprintf("%d", s.WindowCount),
 			status,

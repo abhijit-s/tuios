@@ -1902,6 +1902,11 @@ type OS struct {
 	// survives the sessions in it being replaced. Persisted in the sidebar
 	// state file. See sidebar_worktrees.go.
 	SidebarCollapsedRepos map[string]bool
+	// SidebarCollapsedSpaces is the set of spaces whose group is folded shut on
+	// the rail, keyed by space name. A set of its own rather than entries in
+	// SidebarCollapsedRepos, so a space and a repository of the same name fold
+	// independently. Persisted in the sidebar state file. See sidebar_spaces.go.
+	SidebarCollapsedSpaces map[string]bool
 	// SidebarCollapsedHosts is the set of machines whose group is folded shut
 	// on the rail, keyed by host name. Persisted in the sidebar state file.
 	// See sidebar_hosts.go.

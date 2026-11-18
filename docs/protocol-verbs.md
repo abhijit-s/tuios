@@ -78,6 +78,7 @@ It also has more about the verbs that need it.
 - [`judge-fan`](#judge-fan)
 - [`keep-fan`](#keep-fan)
 - [`kill-session`](#kill-session)
+- [`kill-space`](#kill-space)
 - [`layout-template`](#layout-template)
 - [`link-peer`](#link-peer)
 - [`list-agents`](#list-agents)
@@ -99,6 +100,7 @@ It also has more about the verbs that need it.
 - [`list-recordings`](#list-recordings)
 - [`list-routes`](#list-routes)
 - [`list-sessions`](#list-sessions)
+- [`list-spaces`](#list-spaces)
 - [`list-tasks`](#list-tasks)
 - [`list-themes`](#list-themes)
 - [`list-verbs`](#list-verbs)
@@ -124,6 +126,7 @@ It also has more about the verbs that need it.
 - [`paste-image`](#paste-image)
 - [`paste-pane-image`](#paste-pane-image)
 - [`peek-prompt`](#peek-prompt)
+- [`pick-space`](#pick-space)
 - [`pip`](#pip)
 - [`place-agent`](#place-agent)
 - [`plugin-cell`](#plugin-cell)
@@ -142,6 +145,7 @@ It also has more about the verbs that need it.
 - [`remove-task`](#remove-task)
 - [`remove-worktree`](#remove-worktree)
 - [`rename-session`](#rename-session)
+- [`rename-space`](#rename-space)
 - [`reply-approval`](#reply-approval)
 - [`reply-history`](#reply-history)
 - [`report-agent-activity`](#report-agent-activity)
@@ -208,6 +212,7 @@ It also has more about the verbs that need it.
 - [`subscribe`](#subscribe)
 - [`swap-window`](#swap-window)
 - [`switch-session`](#switch-session)
+- [`switch-space`](#switch-space)
 - [`tml-close`](#tml-close)
 - [`tml-get`](#tml-get)
 - [`tml-input`](#tml-input)
@@ -2062,6 +2067,29 @@ Terminate a session and every window in it.
 {"id":1,"verb":"kill-session","params":{"session":"work"}}
 ```
 
+### `kill-space`
+
+Terminate every session in a space, and every window in them, as kill-session does one session. Without force it kills nothing and names the sessions it would kill.
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space` | string | yes |  | The space whose sessions to terminate. |
+| `force` | bool |  | `false` | Go ahead. Without it the call is refused with invalid_params, and the hint lists the sessions. |
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_killed. |
+| `space` | string | The space that was killed. |
+| `sessions` | []string | The sessions this call terminated, by name. |
+
+```json
+{"id":1,"verb":"kill-space","params":{"space":"payments","force":true}}
+```
+
+```json
+{"id":1,"verb":"kill-space","params":{"space":"payments"}}
+```
+
 ### `layout-template`
 
 Save the workspace a session shows as a layout template, load one back, list them, or delete one. Templates are files of this machine (~/.config/tuios/layouts), so every client reads one list. A load reuses the workspace's panes in order, opens the ones it lacks with their folder and name and types their command, minimizes the ones it does not name, and gives a bsp layout its split tree back. Works with no client attached.
@@ -2525,6 +2553,21 @@ No params.
 
 ```json
 {"id":1,"verb":"list-sessions"}
+```
+
+### `list-spaces`
+
+List the spaces the daemon's sessions are filed under, each with its sessions. A session in no space is not listed.
+
+No params.
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_list. |
+| `spaces` | []object | One row per space, ordered by name: name, attached (whether a client is attached to any of its sessions), last_used (the latest unix time a person used one of its sessions, absent when never), and sessions, one row per member in session list order with name, id, attached and last_used. |
+
+```json
+{"id":1,"verb":"list-spaces"}
 ```
 
 ### `list-tasks`
@@ -3222,6 +3265,30 @@ Read the prompt an agent is blocked on without attaching: the lines the harness'
 {"id":1,"verb":"peek-prompt","params":{"session":"work","window":"a1b2c3d4"}}
 ```
 
+### `pick-space`
+
+Say which session switch-space would switch to, and switch nothing: the session of the space the person used last, or with none of the sessions in no space, ranked and refused exactly as switch-space ranks and refuses. The tuios client asks it for a space key or a click on a space's row, then switches itself.
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space` | string |  |  | Space to pick from. Required unless none is passed, and refused with it. |
+| `none` | bool |  | `false` | Pick among the sessions in no space instead of a named space. |
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_pick. |
+| `space` | string | The space asked about, empty with none. |
+| `none` | bool | True when the pick was among the sessions in no space. |
+| `session` | string | The session switch-space would switch to. |
+
+```json
+{"id":1,"verb":"pick-space","params":{"space":"payments"}}
+```
+
+```json
+{"id":1,"verb":"pick-space","params":{"none":true}}
+```
+
 ### `pip`
 
 Pin a pane as the attached client's picture-in-picture view: a small live copy of the pane in a corner of the screen while another pane has the focus. Naming the pinned pane again unpins it. The view belongs to the client, not the session, and needs an attached client.
@@ -3693,6 +3760,27 @@ Rename a session. The new name is what ls lists, what attach and every verb take
 
 ```json
 {"id":1,"verb":"rename-session","params":{"session":"work","name":"payments"}}
+```
+
+### `rename-space`
+
+Rename a space: file every session in it under the new name. If the new name is a space already, the two become one. It is one change per session, not one transaction, so a failure part way leaves some sessions under each name, and calling it again with the same names moves the rest.
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space` | string | yes |  | The space to rename. |
+| `name` | string | yes |  | The new name. It follows the session name rules and is at most 64 bytes. |
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_renamed. |
+| `space` | string | The space's new name. |
+| `old_space` | string | The name it had before. |
+| `sessions` | []string | The sessions this call moved, by name. Empty with already. |
+| `already` | bool | True when no session was left under the old name and the new name holds sessions: the rename was done before. Nothing changed. |
+
+```json
+{"id":1,"verb":"rename-space","params":{"space":"payments","name":"billing"}}
 ```
 
 ### `reply-approval`
@@ -5513,6 +5601,38 @@ Switch an attached client to another session in place, as go-to does. The client
 
 ```json
 {"id":1,"verb":"switch-session","params":{"name":"api","host":"build","session":"work"}}
+```
+
+### `switch-space`
+
+Switch an attached client to the session of a space the person used last: the latest last_used list-spaces reports, then the latest activity. With none, the same among the sessions in no space. A global session counts as in no space, as the rail draws it. The client is chosen as switch-session chooses it. Refused with invalid_params when space and none are both passed or neither is, and when the space, or for none the sessions in no space, holds no session.
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `space` | string |  |  | Space to switch to. Required unless none is passed, and refused with it. |
+| `none` | bool |  | `false` | Switch among the sessions in no space instead of a named space: the rail's none row. |
+| `session` | string |  |  | Session the client to switch shows. |
+| `client` | string |  |  | Id of the client to switch, from list-clients. |
+
+| Result field | Type | Description |
+|---|---|---|
+| `type` | string | Always space_switched. |
+| `space` | string | The space switched to, empty with none. |
+| `none` | bool | True when the call switched among the sessions in no space. |
+| `session` | string | Session of the space the client now shows. |
+| `client_id` | string | Id of the client that switched. |
+| `already` | bool | True when the client already showed that session. Nothing changed. |
+
+```json
+{"id":1,"verb":"switch-space","params":{"space":"payments"}}
+```
+
+```json
+{"id":1,"verb":"switch-space","params":{"space":"payments","session":"work"}}
+```
+
+```json
+{"id":1,"verb":"switch-space","params":{"none":true}}
 ```
 
 ### `tml-close`
