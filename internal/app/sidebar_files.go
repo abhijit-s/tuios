@@ -184,9 +184,17 @@ var readDirFunc = session.ReadDirCapped
 // its way out instead, which is the same shape the guest's own clipboard writes
 // already take through the model.
 func (m *OS) queueSidebarCmd(cmd tea.Cmd) {
-	if cmd != nil {
-		m.sidebarPendingCmd = cmd
+	if cmd == nil {
+		return
 	}
+	if m.sidebarPendingCmd == nil {
+		m.sidebarPendingCmd = cmd
+		return
+	}
+	// One gesture can leave more than one: a drop on another space's group
+	// files the session there and sends the rail's new order. Both must run,
+	// the space first, so the order lands on the session where it now is.
+	m.sidebarPendingCmd = tea.Sequence(m.sidebarPendingCmd, cmd)
 }
 
 // TakeSidebarCmd returns and clears whatever the last rail gesture produced.
