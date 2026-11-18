@@ -45,6 +45,16 @@ func setHandoffTestHooks() {
 	}
 }
 
+// handoffTestHold is how long daemon-upgrade holds a handoff between the
+// manifest and the exec, as test-handoff's hold_ms does:
+// the handoff_hold_ms knob, with the test verbs on.
+func handoffTestHold() time.Duration {
+	if !handoffTestOn() {
+		return 0
+	}
+	return testknob.Millis("handoff_hold_ms")
+}
+
 var handoffTestOnce sync.Once
 
 func addHandoffTestVerbs() {

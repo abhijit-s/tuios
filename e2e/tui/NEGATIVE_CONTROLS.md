@@ -10033,8 +10033,8 @@ TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
 
 ### The spec review's fixes: fan check race, apply panic, session records
 
-- `TestDaemonUpgradeRefusesWhileAFanCheckStarts`: a test-only pause (`TUIOS_TEST_HANDOFF_VERIFY_PAUSE_MS`) holds a fan check between its verify window starting and its record being set, and the test asks for a handoff inside that gap. It must be refused naming the fan check, the daemon's image must not change, and the check's result must arrive as passed. It fails its own guard if the check already reads running, so it can only pass inside the gap.
-- `TestDaemonUpgradeFallsBackToPreviousBinary/apply-panic`: `TUIOS_TEST_HANDOFF_FAIL=apply-panic` panics inside a worker that rebuilds a pane's emulator in the new image. The daemon must fall back in place: same pid, running `handoff/tuios.prev`, `fallback` true, `recovered` false, every pane's pid kept and no gap in the counter.
+- `TestDaemonUpgradeRefusesWhileAFanCheckStarts`: a test-only pause (knob `handoff_verify_pause_ms`) holds a fan check between its verify window starting and its record being set, and the test asks for a handoff inside that gap. It must be refused naming the fan check, the daemon's image must not change, and the check's result must arrive as passed. It fails its own guard if the check already reads running, so it can only pass inside the gap.
+- `TestDaemonUpgradeFallsBackToPreviousBinary/apply-panic`: knob `handoff_fail=apply-panic` panics inside a worker that rebuilds a pane's emulator in the new image. The daemon must fall back in place: same pid, running `handoff/tuios.prev`, `fallback` true, `recovered` false, every pane's pid kept and no gap in the counter.
 - `TestSelfExecFollowsRenamedSession`: alpha is renamed omega before a self-exec, and a call naming alpha afterwards must reach the window, which omega then reads.
 - `TestSelfExecKeepsStash`: a file stashed before a self-exec is listed and reads back the same bytes after it, and its stored copy is deleted within 5 s once its session is killed.
 
@@ -10049,6 +10049,22 @@ Each control is one build with one cut, run on 2026-10-17 on macOS arm64 (Darwin
 ```sh
 TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios \
   go test -count=1 -run '^(TestDaemonUpgradeRefusesWhileAFanCheckStarts|TestDaemonUpgradeFallsBackToPreviousBinary|TestSelfExecFollowsRenamedSession|TestSelfExecKeepsStash)$' .
+```
+
+### A handoff put back after it answered names its cause
+
+- `TestDaemonUpgradeNamesAReplacedBinary`: a daemon started with knob `handoff_hold_ms=4000` holds `daemon-upgrade`'s handoff before the exec. `tuios daemon upgrade --binary <copy> --json` runs, and once the daemon has started the handoff's keeper (its preflight passed) the copy is replaced by a script that is not a tuios. The command must fail saying the binary was replaced after the daemon checked it, with nothing changed, never that the exec failed; `--json` must report `refused`; the daemon's image and every pane's pid must be unchanged.
+
+Run on 2026-10-17 on macOS arm64 (Darwin 27, Go 1.26.9) against feat/live-handoff.
+
+| Control | How | Test that fails | Verdict |
+| --- | --- | --- | --- |
+| The put-back is not recorded | the `handoffFailed.Store` in `handoffRun.fail` cut | `TestDaemonUpgradeNamesAReplacedBinary`: "daemon upgrade does not say the binary was replaced after the check, with nothing changed", "daemon upgrade --json reports action failed, want refused" | **caught** |
+
+The branch before the record reported this case as "The daemon could not exec the new binary and carried on as it was. ... the exec failed after the clients were dropped", which is the cause the test rules out.
+
+```sh
+TUIOS_E2E=1 TUIOS_E2E_BIN=/path/to/tuios go test -count=1 -run '^TestDaemonUpgradeNamesAReplacedBinary$' .
 ```
 
 ## Deleting a worktree from the close-confirmation dialog
