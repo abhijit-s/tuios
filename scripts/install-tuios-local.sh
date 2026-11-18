@@ -100,7 +100,7 @@ if [ "${TUIOS_SKIP_BUILD:-0}" != "1" ]; then
   ldflags="-s -w -X main.builtBy=install-tuios-local.sh -X main.version=$buildversion -X main.commit=$commit -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   echo "==> building ($BACKEND backend)"
-  go build "${buildtags[@]}" -trimpath -ldflags "$ldflags" -o "$NEW" ./cmd/tuios
+  GOFLAGS="$(scripts/goflags.sh)" go build "${buildtags[@]}" -trimpath -ldflags "$ldflags" -o "$NEW" ./cmd/tuios
 fi
 [ -x "$NEW" ] || { echo "error: $NEW not found — build first (or unset TUIOS_SKIP_BUILD)." >&2; exit 1; }
 echo "==> built: $("$NEW" --version | head -1) ($(file -b "$NEW"))"

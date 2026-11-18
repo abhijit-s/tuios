@@ -81,7 +81,7 @@ if [ "${TUIOS_SKIP_BUILD:-0}" != "1" ]; then
   ldflags="-s -w -X main.builtBy=install-tuios-remote.sh -X main.version=$buildversion -X main.commit=$commit -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   echo "==> cross-compiling linux/$ARCH (pure Go backend)"
-  GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 \
+  GOOS=linux GOARCH="$ARCH" CGO_ENABLED=0 GOFLAGS="$(scripts/goflags.sh)" \
     go build -trimpath -ldflags "$ldflags" -o "$NEW" ./cmd/tuios
 fi
 [ -x "$NEW" ] || { echo "error: $NEW not found — build first (or unset TUIOS_SKIP_BUILD)." >&2; exit 1; }
