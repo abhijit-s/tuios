@@ -460,6 +460,12 @@ func TestSpaceDockLabel(t *testing.T) {
 	}
 }
 
+// dockMessageShown reports whether a dock row carries a message block, found
+// by the cap that opens it: two, four or six eighths of a cell, by severity.
+func dockMessageShown(row string) bool {
+	return strings.ContainsAny(row, "▎▌▊")
+}
+
 // TestSpaceDockLabelNarrow: on a bar too narrow for the whole label the space
 // is cut and the session name kept; on one too narrow for the session name the
 // label is not drawn at all, and the dock is the dock of a session in no space.
@@ -493,9 +499,13 @@ func TestSpaceDockLabelNarrow(t *testing.T) {
 	if err := term.Resize(60, 30); err != nil {
 		t.Fatalf("resize: %v", err)
 	}
+	// The resize puts its own "Session size" message in the dock's right end
+	// for two seconds. It is not the label's to answer for, so the row is read
+	// once it has gone.
 	if err := term.WaitFor(func(s tuitest.Screen) bool {
 		w, _ := s.Size()
-		return w == 60 && !strings.Contains(dockRow(s), "e2e-a1") && countWindows(s) == 1
+		row := dockRow(s)
+		return w == 60 && !strings.Contains(row, "e2e-a1") && !dockMessageShown(row) && countWindows(s) == 1
 	}, uiTimeout); err != nil {
 		t.Fatalf("ASSERTION: at 60 columns the dock still drew part of the label: %v\n%s", err, term.Snapshot())
 	}
@@ -505,6 +515,9 @@ func TestSpaceDockLabelNarrow(t *testing.T) {
 
 	setSpace(t, base, "e2e-a1", "")
 	time.Sleep(time.Second)
+	if err := term.WaitFor(func(s tuitest.Screen) bool { return !dockMessageShown(dockRow(s)) }, uiTimeout); err != nil {
+		t.Fatalf("a message stayed in the dock after the space was cleared: %v\n%s", err, term.Snapshot())
+	}
 	_ = term.WaitStable(2 * time.Second)
 	saveArtifact(t, term, dir, "dock-60-cols-no-space")
 	if plain := dockRow(term.Screen()); plain != narrow {

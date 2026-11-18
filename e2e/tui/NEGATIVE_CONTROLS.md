@@ -18732,3 +18732,19 @@ Run on 2026-10-16 on macOS. The tests are in `space_number_keys_test.go`. The fi
 `TestSwitchSpaceNumberPastTheEnd` is the negative half ("No space 3", and "No spaces" on a daemon with no space), and `TestSwitchSpaceByNumber` its positive half on the same fixture.
 
 Not covered: a space past the ninth (no action, no number, no menu row), a session attached on another machine (only that machine's spaces are numbered, as `next_space` cycles), a daemon from before `pick-space` (the same path as `next_space`, covered there), and Learn mode, which lists the nine actions as unavailable.
+
+### Spaces on the merged main: drag drops, the yield, go-to, the narrow dock
+
+Run on 2026-11-18 on macOS, on `integ/2026-11-18a` (the spaces layers merged onto upstream main `89ae8eb65`). Each control cuts one wire from the fixed build, builds it, restores the source, and runs the tests named; the fixed build passes them all.
+
+The drag drop broke on the merge itself: main's `commitSessionOrder` sends the rail's order to the daemon as a command, and `queueSidebarCmd` kept only the last command, so the order replaced the `set-session-space` the drop had queued a line before. The fix keeps every command a gesture leaves, in order. The yield test read `prefix_help`, which main made an older name of `toggle_help`, so `keybinds list` names the row `toggle_help`. The session switcher is gone from main, folded into go-to, so `TestSpaceSwitcherGroupsAndNarrows` is now `TestSpaceGotoTagsAndNarrows`. On main a resize puts a two-second "Session size" message in the dock's right end, which the narrow test read as part of the dock of a spaced session; it now reads the row once the message has gone.
+
+| Control: what was cut | Tests that fail | Verdict |
+| --- | --- | --- |
+| `queueSidebarCmd` keeps only the last command (the fix removed) | `TestRailDragSessionOntoSpaceHeading` ("e2e-a2 was not filed under beta: map[e2e-a1:alpha e2e-a2:alpha e2e-b1:beta e2e-loose:]"), `TestRailDragSessionIntoNoSpaceRun` ("e2e-b1 is still in a space: map[e2e-a1:alpha e2e-a2:alpha e2e-b1:beta e2e-loose:]") | **caught** |
+| `next_session_in_space` left out of `yieldingDefaults` | `TestSpaceKeysYieldToTheUsersPrefixKeys` ("toggle_help (bound as prefix_help) has prefix keys [], want [ctrl+b >] kept", "next_session_in_space has prefix keys [ctrl+b >], want none while the user holds >") | **caught** |
+| go-to draws no `[space: NAME]` tag on a session row | `TestSpaceGotoTagsAndNarrows` ("go-to never listed the four sessions, each tagged with its space") | **caught** |
+| go-to's `space:` term matches against an empty space | `TestSpaceGotoTagsAndNarrows` ("space:alpha did not narrow go-to to alpha's two sessions") | **caught** |
+| `dockSpaceLabel` cuts the whole label from the right when the session name does not fit, instead of dropping it | `TestSpaceDockLabelNarrow` ("at 60 columns the dock of a spaced session differs from a session in no space") | **caught** |
+
+Not covered, because go-to does not do it: the headings with member counts the switcher drew, and the sessions listed under their space in the rail's order. Go-to lists sessions in the daemon's order, tagged. The name after `space:NAME` is fuzzy, so `space:alpha e2e-a2` keeps e2e-a1 below e2e-a2, and the test holds that e2e-a2 is first and that no session outside alpha stays.
