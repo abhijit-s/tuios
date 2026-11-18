@@ -118,6 +118,7 @@ func (d *Daemon) adopt(fd int, fb *adoptFallback, kept map[int]int) error {
 	d.agents.restore(m.Daemon.Mail)
 	d.replyHistory.restore(m.Daemon.Replies)
 	d.activity.restore(m.Daemon.Activity)
+	stalled := d.restoreQueue(m.Daemon.Queue)
 	if n := d.buffers.Restore(m.Daemon.Buffers, m.Daemon.BufferNext); n > 0 {
 		LogBasic("Live upgrade: %d paste buffers past this image's limits were dropped", n)
 	}
@@ -238,6 +239,7 @@ func (d *Daemon) adopt(fd int, fb *adoptFallback, kept map[int]int) error {
 		d.remoteHolds.note(h.Window, remoteHold{host: h.Host, session: h.Session, id: h.ID}, true)
 	}
 	d.loadStores(true)
+	d.resumeQueue(stalled)
 	// The binary a later handoff falls back to is kept below, once the keeper
 	// has stood down, since the keeper would exec it. A handoff asked for as
 	// soon as this image serves waits for it rather than being refused: a
