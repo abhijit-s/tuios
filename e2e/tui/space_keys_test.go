@@ -193,8 +193,9 @@ func TestSpaceKeysListedInThePalette(t *testing.T) {
 //   - the user's action winning the key by name order alone: a key two actions
 //     in one table claim goes to the first by name, so a user action named
 //     before next_session_in_space (launcher) keeps > even when the default
-//     takes it. prefix_help is named after it, and keeps > only because the
-//     default yields.
+//     takes it. The config binds prefix_help, the older name of toggle_help,
+//     which is named after it and keeps > only because the default yields.
+//     keybinds list names the row by toggle_help, so that is what is read.
 //   - the whole table replaced by the user's: prev_session_in_space must
 //     still be on <.
 func TestSpaceKeysYieldToTheUsersPrefixKeys(t *testing.T) {
@@ -222,8 +223,8 @@ func TestSpaceKeysYieldToTheUsersPrefixKeys(t *testing.T) {
 		}
 		return all
 	}
-	if got := keys("prefix_help"); !slices.Equal(got, []string{"ctrl+b >"}) {
-		t.Errorf("ASSERTION: prefix_help has prefix keys %v, want [ctrl+b >] kept", got)
+	if got := keys("toggle_help"); !slices.Equal(got, []string{"ctrl+b >"}) {
+		t.Errorf("ASSERTION: toggle_help (bound as prefix_help) has prefix keys %v, want [ctrl+b >] kept", got)
 	}
 	if got := keys("next_session_in_space"); len(got) != 0 {
 		t.Errorf("ASSERTION: next_session_in_space has prefix keys %v, want none while the user holds >", got)
